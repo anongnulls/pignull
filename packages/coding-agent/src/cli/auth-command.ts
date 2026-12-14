@@ -45,11 +45,13 @@ export function printAuthCommandHelp(): void {
   ${APP_NAME} auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh]
 
 Log in to and out of model providers, print their credentials for external clients, or check that they are ready.
-Credentials are stored in ~/${CONFIG_DIR_NAME}/agent/auth.json.
+Credentials are stored in ~/${CONFIG_DIR_NAME}/agent/auth.json (or ~/${CONFIG_DIR_NAME}/providers/claude for claude-code).
 
 Commands:
   login <provider>        Sign in with an account in the browser, or save an API key, then exit
+                          Use "login claude-code" to sign in to the isolated Claude Code profile
   logout <provider>       Remove the stored credentials; environment variables and models.json stay
+                          Use "logout claude-code" to sign out of the isolated Claude Code profile
   print-api-key           Print the resolved API key
   print-bearer-token      Print a resolved OAuth bearer token (refreshes if expired)
   check                   Print ready, not_ready, or invalid; exit with 0, 1, or 2

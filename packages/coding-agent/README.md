@@ -11,7 +11,7 @@ pignull --version
 pignull
 ```
 
-Run `/login` to configure a provider account or API key. The [Claude Code route](docs/subscriptions.md#claude-pro-or-max) uses a separately signed-in client. Use `/model` to choose a model, including a [local endpoint](docs/models.md#configure-a-compatible-endpoint). Google AI Ultra sign-in requires a dedicated OAuth client. See [Subscriptions](docs/subscriptions.md) and [environment variables](docs/environment-variables.md).
+Run `/login` to configure a provider account or API key. For the [Claude Code route](docs/subscriptions.md#claude-pro-or-max), sign in to the isolated profile with `pignull auth login claude-code`. Use `/model` to choose a model, including a [local endpoint](docs/models.md#configure-a-compatible-endpoint). Google AI Ultra sign-in requires a dedicated OAuth client. See [Subscriptions](docs/subscriptions.md) and [environment variables](docs/environment-variables.md).
 
 Start with a small task such as “Explain the test command in @package.json”. Tools can execute commands and write files with your permissions. Check [project trust and isolation](docs/security.md) before opening unfamiliar work.
 

@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryModelsStore, type Model, type Provider } from "@earendil-works/pi-ai";
+import { resolveIsolatedMacOsKeychainPaths } from "@earendil-works/pi-ai/isolation";
 import { describe, expect, test, vi } from "vitest";
-import { runAuthLogin } from "../src/cli/auth-login.ts";
+import { type AuthLoginOptions, runAuthLogin } from "../src/cli/auth-login.ts";
 import type { LoginTerminal } from "../src/cli/auth-terminal.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { CredentialSynchronizationError, ModelRuntime } from "../src/core/model-runtime.ts";
@@ -132,6 +133,7 @@ function run(
 	terminal: LoginTerminal,
 	signal = new AbortController().signal,
 	agentDir = "/nonexistent-agent-dir",
+	extra?: Partial<Pick<AuthLoginOptions, "runClaudeAuth" | "env">>,
 ) {
 	return runAuthLogin(args, {
 		modelRuntime,
@@ -140,6 +142,7 @@ function run(
 		cwd: "/nonexistent-cwd",
 		getDeviceId: () => "device",
 		signal,
+		...extra,
 	});
 }
 
@@ -479,4 +482,151 @@ describe("pignull auth login", () => {
 			rmSync(agentDir, { recursive: true, force: true });
 		}
 	});
+
+	test("handles claude-code login without PIGNULL_CLAUDE_CODE=1 via injected runner", async () => {
+		const { modelRuntime } = await setup(bothMethods);
+		const terminal = scriptedTerminal([]);
+		const runClaudeAuth = vi.fn(async (subcommand) => {
+			expect(subcommand).toBe("login");
+			return { status: 0, profileDir: "/tmp/pignull-claude-profile" };
+		});
+		expect(
+			await run(["Claude-Code"], modelRuntime, terminal, undefined, undefined, {
+				runClaudeAuth,
+				env: { PIGNULL_CLAUDE_CODE: "", PIGNULL_STRICT_EGRESS: "" },
+			}),
+		).toBe(0);
+		expect(runClaudeAuth).toHaveBeenCalledTimes(1);
+		expect(terminal.lines).toContain("Signed in to Claude Code in isolated profile /tmp/pignull-claude-profile.");
+		expect(terminal.lines).toContain("Start with: PIGNULL_CLAUDE_CODE=1 pignull --provider claude-code --model sonnet");
+	});
+
+	test("rejects --api-key, --no-browser, offline mode, and strict egress for claude-code login", async () => {
+		const { modelRuntime } = await setup(bothMethods);
+		const runClaudeAuth = vi.fn();
+
+		const apiKeyTerminal = scriptedTerminal([]);
+		expect(
+			await run(["claude-code", "--api-key"], modelRuntime, apiKeyTerminal, undefined, undefined, {
+				runClaudeAuth,
+				env: {},
+			}),
+		).toBe(1);
+		expect(apiKeyTerminal.errors[0]).toContain("pignull auth login anthropic --api-key");
+
+		const noBrowserTerminal = scriptedTerminal([]);
+		expect(
+			await run(["claude-code", "--no-browser"], modelRuntime, noBrowserTerminal, undefined, undefined, {
+				runClaudeAuth,
+				env: {},
+			}),
+		).toBe(1);
+		expect(noBrowserTerminal.errors[0]).toContain("--no-browser is not supported");
+
+		const offlineTerminal = scriptedTerminal([]);
+		expect(
+			await run(["claude-code"], modelRuntime, offlineTerminal, undefined, undefined, {
+				runClaudeAuth,
+				env: { PIGNULL_OFFLINE: "1" },
+			}),
+		).toBe(1);
+		expect(offlineTerminal.errors[0]).toContain("offline");
+
+		const strictTerminal = scriptedTerminal([]);
+		expect(
+			await run(["claude-code"], modelRuntime, strictTerminal, undefined, undefined, {
+				runClaudeAuth,
+				env: { PIGNULL_STRICT_EGRESS: "yes" },
+			}),
+		).toBe(1);
+		expect(strictTerminal.errors[0]).toContain("ERR_PIGNULL_EGRESS_BLOCKED");
+
+		const nonInteractive = scriptedTerminal([], false);
+		expect(
+			await run(["claude-code"], modelRuntime, nonInteractive, undefined, undefined, {
+				runClaudeAuth,
+				env: {},
+			}),
+		).toBe(1);
+		expect(nonInteractive.errors[0]).toContain("requires an interactive terminal");
+		expect(runClaudeAuth).not.toHaveBeenCalled();
+	});
+
+	test("reports missing claude executable cleanly on ENOENT", async () => {
+		const { modelRuntime } = await setup(bothMethods);
+		const terminal = scriptedTerminal([]);
+		const runClaudeAuth = vi.fn(async () => ({
+			status: 1,
+			errorCode: "ENOENT",
+			errorMessage: "spawn claude ENOENT",
+			profileDir: "/tmp/pignull-claude-profile",
+		}));
+		expect(
+			await run(["claude-code"], modelRuntime, terminal, undefined, undefined, {
+				runClaudeAuth,
+				env: {},
+			}),
+		).toBe(1);
+		expect(terminal.errors[0]).toContain('Could not find the "claude" executable on PATH');
+	});
+
+	test.skipIf(process.platform === "win32")(
+		"provisions isolated env and macOS keychain end-to-end with mock claude executable",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "pignull-auth-claude-e2e-"));
+			try {
+				const binDir = join(root, "bin");
+				const pignullHome = join(root, "pignull-home");
+				const dumpPath = join(root, "dump.json");
+				const { mkdirSync } = await import("node:fs");
+				mkdirSync(binDir, { recursive: true });
+				writeFileSync(
+					join(binDir, "claude"),
+					`#!${process.execPath}
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify({
+	args: process.argv.slice(2),
+	cwd: process.cwd(),
+	HOME: process.env.HOME,
+	CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+	XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+}));
+`,
+					{ mode: 0o700 },
+				);
+				const { modelRuntime } = await setup(bothMethods);
+				const terminal = scriptedTerminal([]);
+				const status = await run(["claude-code"], modelRuntime, terminal, undefined, undefined, {
+					env: {
+						PATH: binDir,
+						HOME: join(root, "fake-host-home"),
+						PIGNULL_HOME: pignullHome,
+						USER: "example",
+						LOGNAME: "example",
+						ANTHROPIC_API_KEY: "sk-ant-should-not-leak",
+					},
+				});
+				expect(status).toBe(0);
+				const expectedRoot = join(pignullHome, "providers", "claude");
+				const expectedHome = join(expectedRoot, "home");
+				const dump = JSON.parse(readFileSync(dumpPath, "utf8")) as Record<string, unknown>;
+				expect(dump.args).toEqual(["auth", "login"]);
+				expect(realpathSync(dump.cwd as string)).toBe(realpathSync(expectedHome));
+				expect(dump.HOME).toBe(expectedHome);
+				expect(dump.CLAUDE_CONFIG_DIR).toBe(expectedRoot);
+				expect(dump.XDG_CONFIG_HOME).toBe(join(expectedRoot, "xdg", "config"));
+				expect(dump.ANTHROPIC_API_KEY).toBeUndefined();
+				if (process.platform === "darwin") {
+					const kc = resolveIsolatedMacOsKeychainPaths(realpathSync(expectedHome));
+					expect(existsSync(kc.keychainPath)).toBe(true);
+					expect(existsSync(kc.securityPlistPath)).toBe(true);
+					expect(statSync(kc.keychainPath).mode & 0o777).toBe(0o600);
+					expect(statSync(kc.securityPlistPath).mode & 0o777).toBe(0o600);
+				}
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 });

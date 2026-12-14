@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
 	buildBareIsolatedEnv,
 	isAmbientAuthAllowed,
 	isAmbientAuthAllowedWithOverlay,
+	resolveIsolatedMacOsKeychainPaths,
 	resolveMcpHome,
 	resolvePignullHome,
 	resolveProviderHome,
@@ -151,6 +152,14 @@ describe("isolation helpers", () => {
 		});
 		expect(claudeDarwin.USER).toBe("alice");
 		expect(claudeDarwin.LOGNAME).toBe("alice");
+
+		if (process.platform === "darwin") {
+			const claudeKc = resolveIsolatedMacOsKeychainPaths(realpathSync(claudePaths.home));
+			const mcpKc = resolveIsolatedMacOsKeychainPaths(realpathSync(mcpPaths.home));
+			expect(existsSync(claudeKc.keychainPath)).toBe(true);
+			expect(existsSync(claudeKc.securityPlistPath)).toBe(true);
+			expect(existsSync(mcpKc.keychainPath)).toBe(false);
+		}
 
 		const claudeLinux = buildBareIsolatedEnv({
 			paths: claudePaths,

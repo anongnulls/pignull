@@ -34,10 +34,10 @@ Model availability, permissions and usage limits depend on the account and organ
 
 ### Claude Pro or Max
 
-Install Claude Code separately and make sure `claude` is on your `PATH`. `pignull` runs Claude Code in an isolated profile under `$PIGNULL_HOME/providers/claude` (`HOME`, `XDG_*`, and `CLAUDE_CONFIG_DIR`) rather than host `~/.claude`. Sign in to that isolated profile first:
+Install Claude Code separately and make sure `claude` is on your `PATH`. `pignull` runs Claude Code in an isolated profile under `$PIGNULL_HOME/providers/claude` (`HOME`, `XDG_*`, and `CLAUDE_CONFIG_DIR`) rather than host `~/.claude`. On macOS, `pignull` automatically provisions and unlocks an isolated `0600` file keychain (`Library/Keychains/isolated.keychain-db` inside that synthetic `HOME`) so the host macOS Login Keychain is never touched. Sign in to that isolated profile first:
 
 ```bash
-CLAUDE_CONFIG_DIR="${PIGNULL_HOME:-$HOME/.pignull}/providers/claude" claude auth login
+pignull auth login claude-code
 ```
 
 From a working directory you trust, enable the integration for one process:
@@ -58,7 +58,7 @@ The client runs with `--safe-mode` and `--strict-mcp-config`. The agent maps sel
 
 `PIGNULL_STRICT_EGRESS=1` blocks this external client. `--offline` limits startup activity and does not isolate a task. Real subscription usage and billing behavior remain unverified.
 
-Use the native client to sign out. The `anthropic` provider is a separate [direct API route](providers.md#use-an-api-key-from-the-environment). Do not paste Claude Code credentials into the agent.
+Use `pignull auth logout claude-code` to sign out of the isolated profile. The `anthropic` provider is a separate [direct API route](providers.md#use-an-api-key-from-the-environment). Do not paste Claude Code credentials into the agent.
 
 ### ChatGPT plan
 

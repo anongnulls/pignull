@@ -1,6 +1,6 @@
 import { type Credential, InMemoryModelsStore } from "@earendil-works/pi-ai";
 import { describe, expect, test, vi } from "vitest";
-import { runAuthLogout } from "../src/cli/auth-logout.ts";
+import { type AuthLogoutOptions, runAuthLogout } from "../src/cli/auth-logout.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { CredentialSynchronizationError, ModelRuntime } from "../src/core/model-runtime.ts";
 
@@ -14,11 +14,12 @@ async function setup(data: Record<string, Credential>) {
 	});
 	const lines: string[] = [];
 	const errors: string[] = [];
-	const run = (args: string[]) =>
+	const run = (args: string[], extra?: Partial<Pick<AuthLogoutOptions, "runClaudeAuth" | "env">>) =>
 		runAuthLogout(args, {
 			modelRuntime,
 			terminal: { write: (line) => lines.push(line), error: (line) => errors.push(line) },
 			signal: new AbortController().signal,
+			...extra,
 		});
 	return { credentials, modelRuntime, lines, errors, run };
 }
@@ -95,5 +96,23 @@ describe("pi auth logout", () => {
 		const { errors, run } = await setup({ anthropic: oauthCredential });
 		expect(await run(["nope"])).toBe(1);
 		expect(errors).toEqual(['Unknown provider "nope".', "Stored credentials: anthropic"]);
+	});
+
+	test("logs out of isolated claude-code profile and respects PIGNULL_OFFLINE and PIGNULL_STRICT_EGRESS", async () => {
+		const { lines, errors, run } = await setup({});
+		const runClaudeAuth = vi.fn(async (subcommand) => {
+			expect(subcommand).toBe("logout");
+			return { status: 0, profileDir: "/tmp/pignull-claude-profile" };
+		});
+		expect(await run(["claude-code"], { runClaudeAuth, env: {} })).toBe(0);
+		expect(runClaudeAuth).toHaveBeenCalledTimes(1);
+		expect(lines).toEqual(["Logged out of Claude Code in isolated profile /tmp/pignull-claude-profile."]);
+
+		expect(await run(["claude-code"], { runClaudeAuth, env: { PIGNULL_OFFLINE: "1" } })).toBe(1);
+		expect(errors[0]).toContain("offline");
+
+		expect(await run(["claude-code"], { runClaudeAuth, env: { PIGNULL_STRICT_EGRESS: "1" } })).toBe(1);
+		expect(errors[1]).toContain("ERR_PIGNULL_EGRESS_BLOCKED");
+		expect(runClaudeAuth).toHaveBeenCalledTimes(1);
 	});
 });

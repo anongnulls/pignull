@@ -1,4 +1,11 @@
 import type { AuthInteraction, AuthPrompt, AuthType, Provider } from "@earendil-works/pi-ai";
+import {
+	type ClaudeCodeAuthSubcommand,
+	type RunIsolatedClaudeAuthOptions,
+	type RunIsolatedClaudeAuthResult,
+	runIsolatedClaudeAuth,
+} from "@earendil-works/pi-ai/api/claude-code";
+import { isTruthyEnvFlag } from "@earendil-works/pi-ai/isolation";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { APP_NAME, getAuthPath } from "../config.ts";
 import { CredentialSynchronizationError, type ModelRuntime } from "../core/model-runtime.ts";
@@ -19,8 +26,16 @@ export interface AuthLoginOptions {
 	getDeviceId: () => string;
 	/** Aborts the login, e.g. on Ctrl+C. */
 	signal: AbortSignal;
+	/** Optional override for isolated Claude Code CLI auth (used in tests). */
+	runClaudeAuth?: (
+		subcommand: ClaudeCodeAuthSubcommand,
+		options?: RunIsolatedClaudeAuthOptions,
+	) => Promise<RunIsolatedClaudeAuthResult>;
+	/** Optional host environment override (defaults to `process.env`). */
+	env?: Readonly<Record<string, string | undefined>>;
 }
 
+const CLAUDE_CODE_PROVIDER_ID = "claude-code";
 const AUTH_LOGIN_USAGE = `${APP_NAME} auth login <provider> [--api-key] [--no-browser]`;
 
 /** Parsed `pi auth login` arguments. */
@@ -43,13 +58,21 @@ export async function runAuthLogin(args: string[], options: AuthLoginOptions): P
 	const { request } = parsed;
 	const { providerRef } = request;
 
+	if (providerRef.toLowerCase() === CLAUDE_CODE_PROVIDER_ID) {
+		return runClaudeCodeAuthLogin(request, options);
+	}
+
 	const provider = findMatchingProviders(modelRuntime.getProviders(), providerRef)[0];
 	if (!provider) {
-		const loginProviders = modelRuntime
-			.getProviders()
-			.filter((candidate) => candidate.auth.oauth || candidate.auth.apiKey?.login)
-			.map((candidate) => candidate.id)
-			.sort();
+		const loginProviders = Array.from(
+			new Set([
+				...modelRuntime
+					.getProviders()
+					.filter((candidate) => candidate.auth.oauth || candidate.auth.apiKey?.login)
+					.map((candidate) => candidate.id),
+				CLAUDE_CODE_PROVIDER_ID,
+			]),
+		).sort();
 		terminal.error(`Unknown provider "${replaceControlCharacters(providerRef)}".`);
 		terminal.error(`Providers: ${loginProviders.join(", ")}`);
 		return 1;
@@ -89,6 +112,58 @@ export async function runAuthLogin(args: string[], options: AuthLoginOptions): P
 	);
 	await refreshProviderCatalog(provider, modelRuntime, terminal, signal);
 	if (provider.id === RADIUS_PROVIDER_ID) configureRadiusMcpServer(provider, options);
+	return 0;
+}
+
+async function runClaudeCodeAuthLogin(request: LoginRequest, options: AuthLoginOptions): Promise<number> {
+	const { terminal, signal } = options;
+	if (request.apiKey) {
+		terminal.error(
+			`Claude Code uses its native CLI sign-in, not an API key. For direct Anthropic API keys, run "${APP_NAME} auth login anthropic --api-key".`,
+		);
+		return 1;
+	}
+	if (!request.browser) {
+		terminal.error(
+			`--no-browser is not supported for Claude Code sign-in. Run "${APP_NAME} auth login claude-code" to complete the native CLI browser OAuth flow.`,
+		);
+		return 1;
+	}
+	const hostEnv = options.env ?? process.env;
+	if (isTruthyEnvFlag(hostEnv.PIGNULL_OFFLINE)) {
+		terminal.error("Cannot sign in to Claude Code while offline (--offline / PIGNULL_OFFLINE=1).");
+		return 1;
+	}
+	if (isTruthyEnvFlag(hostEnv.PIGNULL_STRICT_EGRESS)) {
+		terminal.error("ERR_PIGNULL_EGRESS_BLOCKED: strict egress cannot constrain the external Claude Code CLI.");
+		return 1;
+	}
+	if (!terminal.interactive) {
+		terminal.error(`"${AUTH_LOGIN_USAGE}" requires an interactive terminal`);
+		return 1;
+	}
+
+	const runner = options.runClaudeAuth ?? runIsolatedClaudeAuth;
+	const result = await runner("login", { hostEnv, signal });
+	if (result.aborted || signal.aborted) {
+		terminal.error("Login cancelled.");
+		return 1;
+	}
+	if (result.errorCode === "ENOENT") {
+		terminal.error('Could not find the "claude" executable on PATH. Install Claude Code and try again.');
+		return 1;
+	}
+	if (result.status !== 0) {
+		terminal.error(
+			result.errorMessage
+				? `Claude Code sign-in failed: ${result.errorMessage}`
+				: `Claude Code sign-in exited with status ${result.status}.`,
+		);
+		return 1;
+	}
+
+	terminal.write(`Signed in to Claude Code in isolated profile ${result.profileDir}.`);
+	terminal.write(`Start with: PIGNULL_CLAUDE_CODE=1 ${APP_NAME} --provider claude-code --model sonnet`);
 	return 0;
 }
 

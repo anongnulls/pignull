@@ -30,6 +30,6 @@ node packages/coding-agent/dist/bundle/cli.js --version
 
 ## Project conventions
 
-- Keep profile state, spawned `claude-code` homes (`$PIGNULL_HOME/providers/claude`), and local stdio MCP homes (`$PIGNULL_HOME/mcp/<server>`) isolated under `PIGNULL_HOME`; do not read `~/.pi`, ambient host credentials, or other tool dotdirs automatically.
+- Keep profile state, spawned `claude-code` homes (`$PIGNULL_HOME/providers/claude`, signed in via `pignull auth login claude-code` with an isolated macOS `isolated.keychain-db` inside its synthetic `HOME`), and local stdio MCP homes (`$PIGNULL_HOME/mcp/<server>`) isolated under `PIGNULL_HOME`; do not read `~/.pi`, ambient host credentials, or other tool dotdirs automatically.
 - Preserve both the default monochrome terminal theme and user-selectable alternate themes across restarts.
 - Keep `just check` passing after edits and avoid exposing credentials, session transcripts, or local paths in issues or commits. See [PRIVACY_AUDIT.md](PRIVACY_AUDIT.md) and [SECURITY.md](SECURITY.md).

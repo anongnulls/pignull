@@ -56,11 +56,20 @@
     "packages/ai/test/oauth.ts",
     "packages/ai/test/oauth-profile.test.ts",
     "packages/ai/src/isolation.ts",
+    "packages/ai/src/isolated-macos-keychain.ts",
     "packages/ai/src/utils/ambient-auth.ts",
     "packages/ai/test/isolation.test.ts",
+    "packages/ai/test/isolated-macos-keychain.test.ts",
     "packages/ai/src/api/claude-code.ts",
     "packages/ai/src/providers/claude-code.ts",
     "packages/ai/test/claude-code.test.ts",
+    "packages/coding-agent/src/cli/auth-command.ts",
+    "packages/coding-agent/src/cli/auth-login.ts",
+    "packages/coding-agent/src/cli/auth-logout.ts",
+    "packages/coding-agent/test/auth-login.test.ts",
+    "packages/coding-agent/test/auth-logout.test.ts",
+    "packages/coding-agent/docs/subscriptions.md",
+    "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
     "packages/coding-agent/test/export-html-theme.test.ts",
     "packages/coding-agent/test/tool-network.test.ts",
     "scripts/build-coding-agent-bundle.mjs",
@@ -102,7 +111,8 @@
     "packages/coding-agent/src/core/project-trust.ts",
     "packages/coding-agent/src/core/slash-commands.ts",
     "packages/coding-agent/test/interactive-labels.test.ts",
-    "docs/INSTALL.md"
+    "docs/INSTALL.md",
+    "packages/coding-agent/README.md"
   ],
   "themeOverrides": [
     {

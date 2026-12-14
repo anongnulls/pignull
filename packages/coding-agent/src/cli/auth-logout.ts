@@ -1,4 +1,11 @@
 import type { CredentialInfo } from "@earendil-works/pi-ai";
+import {
+	type ClaudeCodeAuthSubcommand,
+	type RunIsolatedClaudeAuthOptions,
+	type RunIsolatedClaudeAuthResult,
+	runIsolatedClaudeAuth,
+} from "@earendil-works/pi-ai/api/claude-code";
+import { isTruthyEnvFlag } from "@earendil-works/pi-ai/isolation";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { APP_NAME } from "../config.ts";
 import { CredentialSynchronizationError, type ModelRuntime } from "../core/model-runtime.ts";
@@ -10,8 +17,16 @@ export interface AuthLogoutOptions {
 	modelRuntime: ModelRuntime;
 	terminal: AuthOutput;
 	signal: AbortSignal;
+	/** Optional override for isolated Claude Code CLI auth (used in tests). */
+	runClaudeAuth?: (
+		subcommand: ClaudeCodeAuthSubcommand,
+		options?: RunIsolatedClaudeAuthOptions,
+	) => Promise<RunIsolatedClaudeAuthResult>;
+	/** Optional host environment override (defaults to `process.env`). */
+	env?: Readonly<Record<string, string | undefined>>;
 }
 
+const CLAUDE_CODE_PROVIDER_ID = "claude-code";
 const AUTH_LOGOUT_USAGE = `${APP_NAME} auth logout <provider>`;
 
 /**
@@ -24,6 +39,38 @@ export async function runAuthLogout(args: string[], options: AuthLogoutOptions):
 	if (providerRef === undefined || providerRef.startsWith("-") || rest.length > 0) {
 		terminal.error(`Usage: ${AUTH_LOGOUT_USAGE}`);
 		return 1;
+	}
+
+	if (providerRef.toLowerCase() === CLAUDE_CODE_PROVIDER_ID) {
+		const hostEnv = options.env ?? process.env;
+		if (isTruthyEnvFlag(hostEnv.PIGNULL_OFFLINE)) {
+			terminal.error("Cannot log out of Claude Code while offline (--offline / PIGNULL_OFFLINE=1).");
+			return 1;
+		}
+		if (isTruthyEnvFlag(hostEnv.PIGNULL_STRICT_EGRESS)) {
+			terminal.error("ERR_PIGNULL_EGRESS_BLOCKED: strict egress cannot constrain the external Claude Code CLI.");
+			return 1;
+		}
+		const runner = options.runClaudeAuth ?? runIsolatedClaudeAuth;
+		const result = await runner("logout", { hostEnv, signal });
+		if (result.aborted || signal.aborted) {
+			terminal.error("Logout cancelled.");
+			return 1;
+		}
+		if (result.errorCode === "ENOENT") {
+			terminal.error('Could not find the "claude" executable on PATH. Install Claude Code and try again.');
+			return 1;
+		}
+		if (result.status !== 0) {
+			terminal.error(
+				result.errorMessage
+					? `Claude Code logout failed: ${result.errorMessage}`
+					: `Claude Code logout exited with status ${result.status}.`,
+			);
+			return 1;
+		}
+		terminal.write(`Logged out of Claude Code in isolated profile ${result.profileDir}.`);
+		return 0;
 	}
 
 	let stored: readonly CredentialInfo[];

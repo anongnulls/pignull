@@ -6431,11 +6431,19 @@ export class InteractiveMode {
 			providerOption.name,
 			`${providerOption.name} setup`,
 		);
-		dialog.showInfo(
-			`${providerOption.method?.name ?? "Authentication"} is configured externally.`,
-			[],
-			true,
-		);
+		if (providerOption.id === "claude-code") {
+			dialog.showInfo(
+				`Sign in to the isolated Claude Code profile from your shell:\n  ${APP_NAME} auth login claude-code\nThen start with PIGNULL_CLAUDE_CODE=1 ${APP_NAME} --provider claude-code --model sonnet`,
+				[],
+				true,
+			);
+		} else {
+			dialog.showInfo(
+				`${providerOption.method?.name ?? "Authentication"} is configured externally.`,
+				[],
+				true,
+			);
+		}
 
 		this.editorContainer.clear();
 		this.editorContainer.addChild(dialog);

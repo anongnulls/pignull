@@ -3,6 +3,16 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import {
+	type EnsureIsolatedMacOsKeychainOptions,
+	ensureIsolatedMacOsKeychainSync,
+	ISOLATED_MACOS_KEYCHAIN_FILENAME,
+	ISOLATED_MACOS_KEYCHAIN_PASS_FILENAME,
+	type IsolatedMacOsKeychainPaths,
+	invalidateIsolatedMacOsKeychainCache,
+	resetIsolatedMacOsKeychainCache,
+	resolveIsolatedMacOsKeychainPaths,
+} from "./isolated-macos-keychain.ts";
+import {
 	isAmbientAuthAllowed,
 	isAmbientAuthAllowedInContext,
 	isAmbientAuthAllowedWithOverlay,
@@ -11,11 +21,19 @@ import {
 } from "./utils/ambient-auth.ts";
 
 export {
+	type EnsureIsolatedMacOsKeychainOptions,
+	ensureIsolatedMacOsKeychainSync,
+	ISOLATED_MACOS_KEYCHAIN_FILENAME,
+	ISOLATED_MACOS_KEYCHAIN_PASS_FILENAME,
+	type IsolatedMacOsKeychainPaths,
+	invalidateIsolatedMacOsKeychainCache,
 	isAmbientAuthAllowed,
 	isAmbientAuthAllowedInContext,
 	isAmbientAuthAllowedWithOverlay,
 	isTruthyEnvFlag,
 	PIGNULL_ALLOW_AMBIENT_AUTH_ENV,
+	resetIsolatedMacOsKeychainCache,
+	resolveIsolatedMacOsKeychainPaths,
 };
 
 export interface IsolatedHomePaths {
@@ -207,6 +225,9 @@ export function buildBareIsolatedEnv(options: BareIsolatedEnvOptions): Record<st
 
 	if (options.ensureDirs !== false) {
 		ensureIsolatedHomeDirs(options.paths);
+		if (platform === "darwin" && options.preserveMacosUser === true) {
+			ensureIsolatedMacOsKeychainSync(options.paths.home, { platform });
+		}
 	}
 
 	const env: Record<string, string> = {};

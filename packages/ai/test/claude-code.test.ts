@@ -1,7 +1,19 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLAUDE_CODE_LOGIN_COMMAND, runIsolatedClaudeAuth } from "../src/api/claude-code.ts";
+import { resolveIsolatedMacOsKeychainPaths } from "../src/isolation.ts";
 import { builtinModels } from "../src/providers/all.ts";
 import { claudeCodeProvider } from "../src/providers/claude-code.ts";
 import type { Context, UserMessage } from "../src/types.ts";
@@ -151,6 +163,13 @@ else if (prompt === "client failure") {
 			.result();
 		expect(next.content).toEqual([{ type: "text", text: "second" }]);
 		expect(next.responseId).toBe(nextSession);
+		if (process.platform === "darwin") {
+			const kcPaths = resolveIsolatedMacOsKeychainPaths(realpathSync(join(pignullHome, "providers", "claude", "home")));
+			expect(existsSync(kcPaths.keychainPath)).toBe(true);
+			expect(existsSync(kcPaths.passFilePath)).toBe(true);
+			expect(existsSync(kcPaths.securityPlistPath)).toBe(true);
+			expect(statSync(kcPaths.keychainPath).mode & 0o777).toBe(0o600);
+		}
 	});
 
 	it("fails closed for strict egress, explicit API keys and revoked opt-in", async () => {
@@ -182,9 +201,69 @@ else if (prompt === "client failure") {
 		const result = await models.streamSimple(models.getModel("claude-code", "sonnet")!, request).result();
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toContain("installed on PATH");
-		expect(result.errorMessage).toContain("CLAUDE_CONFIG_DIR=");
-		expect(result.errorMessage).toContain("providers/claude");
+		expect(result.errorMessage).toContain(CLAUDE_CODE_LOGIN_COMMAND);
+		expect(CLAUDE_CODE_LOGIN_COMMAND).toBe("pignull auth login claude-code");
 	});
+
+	it("runs isolated claude auth subcommands with synthetic HOME, CLAUDE_CONFIG_DIR, and macOS isolated keychain", async () => {
+		const authDumpPath = join(directory, "auth-dump.json");
+		writeFileSync(
+			join(directory, "claude"),
+			`#!${process.execPath}
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(authDumpPath)}, JSON.stringify({
+	args: process.argv.slice(2),
+	cwd: process.cwd(),
+	CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+	HOME: process.env.HOME,
+	XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+	CARGO_HOME: process.env.CARGO_HOME,
+	ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+}));
+`,
+			{ mode: 0o700 },
+		);
+		const result = await runIsolatedClaudeAuth("login", { stdio: "ignore" });
+		expect(result.status).toBe(0);
+		expect(result.profileDir).toBe(join(pignullHome, "providers", "claude"));
+		const dump = JSON.parse(readFileSync(authDumpPath, "utf8")) as Record<string, unknown>;
+		expect(dump.args).toEqual(["auth", "login"]);
+		expect(realpathSync(dump.cwd as string)).toBe(realpathSync(join(pignullHome, "providers", "claude", "home")));
+		expect(dump.CLAUDE_CONFIG_DIR).toBe(join(pignullHome, "providers", "claude"));
+		expect(dump.HOME).toBe(join(pignullHome, "providers", "claude", "home"));
+		expect(dump.XDG_CONFIG_HOME).toBe(join(pignullHome, "providers", "claude", "xdg", "config"));
+		expect(dump.CARGO_HOME).toBeUndefined();
+		expect(dump.ANTHROPIC_API_KEY).toBeUndefined();
+		if (process.platform === "darwin") {
+			const kcPaths = resolveIsolatedMacOsKeychainPaths(realpathSync(join(pignullHome, "providers", "claude", "home")));
+			expect(existsSync(kcPaths.keychainPath)).toBe(true);
+			expect(existsSync(kcPaths.securityPlistPath)).toBe(true);
+		}
+	});
+
+	it.skipIf(process.platform !== "darwin")(
+		"fails closed without spawning claude when isolated macOS keychain initialization fails",
+		async () => {
+			const outside = mkdtempSync(join(tmpdir(), "claude-kc-poison-"));
+			try {
+				const claudeHome = join(pignullHome, "providers", "claude", "home");
+				mkdirSync(join(claudeHome, "Library"), { recursive: true, mode: 0o700 });
+				symlinkSync(outside, join(claudeHome, "Library", "Preferences"));
+
+				const authResult = await runIsolatedClaudeAuth("login", { stdio: "ignore" });
+				expect(authResult.status).toBe(1);
+				expect(authResult.errorMessage).toContain("isolated macOS keychain");
+				expect(existsSync(join(directory, "started"))).toBe(false);
+
+				const models = builtinModels();
+				const streamResult = await models.streamSimple(models.getModel("claude-code", "sonnet")!, request).result();
+				expect(streamResult.stopReason).toBe("error");
+				expect(existsSync(join(directory, "started"))).toBe(false);
+			} finally {
+				rmSync(outside, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("cancels the running native client", async () => {
 		const models = builtinModels();

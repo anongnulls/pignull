@@ -50,8 +50,24 @@ function prepareTurn({ messages }: TranscriptContext, options?: SimpleStreamOpti
 	return { resume, tools, input: JSON.stringify({ type: "user", message: { role: "user", content } }) };
 }
 
-export const CLAUDE_CODE_LOGIN_COMMAND =
-	'CLAUDE_CONFIG_DIR="${PIGNULL_HOME:-$HOME/.pignull}/providers/claude" claude auth login';
+export const CLAUDE_CODE_LOGIN_COMMAND = "pignull auth login claude-code";
+
+export type ClaudeCodeAuthSubcommand = "login" | "logout" | "status";
+
+export interface RunIsolatedClaudeAuthOptions {
+	hostEnv?: Readonly<Record<string, string | undefined>>;
+	signal?: AbortSignal;
+	executable?: string;
+	stdio?: "inherit" | "pipe" | "ignore";
+}
+
+export interface RunIsolatedClaudeAuthResult {
+	status: number;
+	errorCode?: string;
+	errorMessage?: string;
+	aborted?: boolean;
+	profileDir: string;
+}
 
 // Build a bare allowlisted environment with synthetic HOME/XDG_* and an isolated
 // CLAUDE_CONFIG_DIR under <PIGNULL_HOME>/providers/claude. Preserves USER/LOGNAME
@@ -70,6 +86,88 @@ export function buildClaudeCodeEnvironment(
 			DISABLE_TELEMETRY: "1",
 			DO_NOT_TRACK: "1",
 		},
+	});
+}
+
+/**
+ * Run `claude auth <login|logout|status>` inside the isolated `<PIGNULL_HOME>/providers/claude`
+ * profile, ensuring and unlocking the isolated macOS file keychain first.
+ */
+export async function runIsolatedClaudeAuth(
+	subcommand: ClaudeCodeAuthSubcommand,
+	options?: RunIsolatedClaudeAuthOptions,
+): Promise<RunIsolatedClaudeAuthResult> {
+	const hostEnv = options?.hostEnv ?? process.env;
+	const paths = resolveProviderHome("claude", hostEnv);
+	const env = buildClaudeCodeEnvironment(hostEnv);
+	const { ensureIsolatedMacOsKeychainSync } = await import("../isolated-macos-keychain.ts");
+	const keychainReady = ensureIsolatedMacOsKeychainSync(env.HOME, { forceUnlock: true, createHomeDir: true });
+	if (process.platform === "darwin" && !keychainReady) {
+		return {
+			status: 1,
+			errorMessage: "Failed to initialize or unlock isolated macOS keychain for Claude Code.",
+			profileDir: paths.root,
+		};
+	}
+
+	if (options?.signal?.aborted) {
+		return { status: 1, aborted: true, profileDir: paths.root };
+	}
+
+	const { spawn } = (await importNode("node:child_process")) as typeof import("node:child_process");
+	return new Promise<RunIsolatedClaudeAuthResult>((resolveResult) => {
+		let settled = false;
+		let aborted = false;
+		const finish = (result: RunIsolatedClaudeAuthResult) => {
+			if (settled) return;
+			settled = true;
+			options?.signal?.removeEventListener("abort", onAbort);
+			resolveResult(result);
+		};
+
+		const child = spawn(options?.executable ?? "claude", ["auth", subcommand], {
+			cwd: paths.home,
+			env,
+			stdio: options?.stdio ?? "inherit",
+			windowsHide: true,
+		});
+
+		const onAbort = () => {
+			aborted = true;
+			if (child.exitCode === null && child.signalCode === null) {
+				try {
+					child.kill("SIGTERM");
+				} catch {
+					// Already exited.
+				}
+			}
+		};
+		options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+		child.once("error", (error: NodeJS.ErrnoException) => {
+			finish({
+				status: 1,
+				errorCode: error.code,
+				errorMessage: error.message,
+				profileDir: paths.root,
+			});
+		});
+
+		child.once("close", (code, signalCode) => {
+			if (aborted || options?.signal?.aborted) {
+				finish({ status: 1, aborted: true, profileDir: paths.root });
+				return;
+			}
+			if (code === 0) {
+				finish({ status: 0, profileDir: paths.root });
+				return;
+			}
+			finish({
+				status: code ?? 1,
+				...(signalCode ? { errorMessage: `Exited via signal ${signalCode}` } : {}),
+				profileDir: paths.root,
+			});
+		});
 	});
 }
 
@@ -95,10 +193,16 @@ async function invoke(
 ) {
 	const { spawn } = (await importNode("node:child_process")) as typeof import("node:child_process");
 	const { createInterface } = (await importNode("node:readline")) as typeof import("node:readline");
+	const { ensureIsolatedMacOsKeychainSync } = await import("../isolated-macos-keychain.ts");
 	signal?.throwIfAborted();
+	const env = buildClaudeCodeEnvironment();
+	const keychainReady = ensureIsolatedMacOsKeychainSync(env.HOME, { forceUnlock: true, createHomeDir: true });
+	if (process.platform === "darwin" && !keychainReady) {
+		throw new Error("Failed to initialize or unlock isolated macOS keychain for Claude Code.");
+	}
 	const group = process.platform !== "win32";
 	const child = spawn("claude", args, {
-		env: buildClaudeCodeEnvironment(),
+		env,
 		stdio: ["pipe", "pipe", "ignore"],
 		detached: group,
 		windowsHide: true,

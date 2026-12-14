@@ -985,11 +985,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 					"-e",
 					`
 					import assert from "node:assert/strict";
+					import fs from "node:fs";
 					import path from "node:path";
 					import { findEnvKeys, getEnvApiKey } from ${JSON.stringify(ENV_API_KEYS_DIST)};
 					import { builtinModels } from ${JSON.stringify(AI_PROVIDERS_ALL_DIST)};
 					import { buildClaudeCodeEnvironment } from ${JSON.stringify(AI_CLAUDE_CODE_API_DIST)};
-					import { isAmbientAuthAllowed } from ${JSON.stringify(AI_ISOLATION_DIST)};
+					import { isAmbientAuthAllowed, resolveIsolatedMacOsKeychainPaths } from ${JSON.stringify(AI_ISOLATION_DIST)};
 					import { McpClient } from ${JSON.stringify(MCP_CLIENT_DIST)};
 					import { createDefaultTransport } from ${JSON.stringify(MCP_RUNTIME_DIST)};
 					import { findHuggingFaceToken } from ${JSON.stringify(LLAMA_HF_DIST)};
@@ -1062,6 +1063,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 					for (const key of forbiddenKeys) {
 						assert.equal(spawnedClaudeEnv[key], undefined, "spawned claude process leaked " + key);
 					}
+					if (process.platform === "darwin") {
+						const claudeKc = resolveIsolatedMacOsKeychainPaths(fs.realpathSync(path.join(expectedClaudeRoot, "home")));
+						assert.equal(fs.existsSync(claudeKc.keychainPath), true, "claude-code did not provision isolated.keychain-db");
+						assert.equal(fs.existsSync(claudeKc.securityPlistPath), true, "claude-code did not provision com.apple.security.plist");
+						assert.equal(fs.statSync(claudeKc.keychainPath).mode & 0o777, 0o600, "isolated.keychain-db must be 0600");
+					}
 
 					// Isolated stdio MCP server spawn via createDefaultTransport
 					const expectedMcpRoot = path.join(pignullHome, "mcp", "sentinel-mcp");
@@ -1094,6 +1101,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 						assert.equal(mcpEnv.LOGNAME, undefined, "stdio MCP leaked LOGNAME");
 						for (const key of forbiddenKeys) {
 							assert.equal(mcpEnv[key], undefined, "stdio MCP leaked " + key);
+						}
+						if (process.platform === "darwin") {
+							const mcpKc = resolveIsolatedMacOsKeychainPaths(fs.realpathSync(path.join(expectedMcpRoot, "home")));
+							assert.equal(fs.existsSync(mcpKc.keychainPath), false, "non-Claude MCP unexpectedly created isolated.keychain-db");
 						}
 					} finally {
 						await client.close();

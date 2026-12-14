@@ -17,8 +17,7 @@ export function claudeCodeProvider(): Provider<"claude-code"> {
 					if (credential || (await ctx.env("PIGNULL_CLAUDE_CODE")) !== "1") return undefined;
 					return {
 						auth: {},
-						source:
-							'Claude Code CLI (isolated profile; sign in with CLAUDE_CONFIG_DIR="${PIGNULL_HOME:-$HOME/.pignull}/providers/claude" claude auth login)',
+						source: "Claude Code CLI (isolated profile; sign in with pignull auth login claude-code)",
 					};
 				},
 			},
