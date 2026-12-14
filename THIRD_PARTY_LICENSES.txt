@@ -1,0 +1,181 @@
+THIRD-PARTY SOFTWARE LICENSES, ATTRIBUTIONS, AND PROVIDER NOTICES
+
+pignull is an independent MIT-licensed fork of earendil-works/pi.
+Original upstream copyright: Copyright (c) 2026 Earendil Inc. (MIT License).
+Fork modifications: Copyright (c) 2026 pignull contributors (MIT License).
+
+================================================================================
+1. VENDORED THIRD-PARTY LIBRARIES
+================================================================================
+
+--------------------------------------------------------------------------------
+Highlight.js v11.9.0 (BSD-3-Clause)
+Location: packages/coding-agent/src/core/export-html/vendor/highlight.min.js
+Upstream: https://github.com/highlightjs/highlight.js
+Additional Highlight.js v11.9.0 contributors, 2006-2023.
+--------------------------------------------------------------------------------
+
+BSD 3-Clause License
+
+Copyright (c) 2006, Ivan Sagalaev.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+marked v18.0.11 (MIT License)
+Location: packages/coding-agent/src/core/export-html/vendor/marked.min.js
+Upstream: https://github.com/markedjs/marked
+--------------------------------------------------------------------------------
+Copyright (c) 2018-2026, MarkedJS. (MIT License)
+Copyright (c) 2011-2018, Christopher Jeffrey. (MIT License)
+
+--------------------------------------------------------------------------------
+marked-cjk-friendly v0.1.2 (MIT License)
+Location: packages/coding-agent/src/core/export-html/vendor/marked-cjk-friendly.min.js
+Upstream: https://github.com/tats-u/markdown-cjk-friendly/tree/main/packages/marked-cjk-friendly
+--------------------------------------------------------------------------------
+Copyright (c) 2024 Tatsunori Uchino, and authors and contributors of original packages (MIT License).
+
+================================================================================
+2. RETAINED INLINE & ADAPTED SOURCE ATTRIBUTIONS (MIT LICENSE)
+================================================================================
+
+- packages/coding-agent/src/utils/ansi.ts
+  Portions derived from ansi-regex (https://github.com/chalk/ansi-regex) and
+  strip-ansi (https://github.com/chalk/strip-ansi).
+  Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com) (MIT License).
+
+- packages/tui/src/oklab.ts
+  Port of Oklab and OKHSL sRGB reference implementation
+  (https://bottosson.github.io/posts/colorpicker/).
+  Copyright (c) 2021 Björn Ottosson (MIT License).
+
+- packages/tui/src/stdin-buffer.ts (and packages/tui/test/stdin-buffer.test.ts)
+  Based on code from OpenTUI (https://github.com/anomalyco/opentui).
+  Copyright (c) 2025 opentui (MIT License).
+
+- packages/tui/src/utils.ts
+  Grapheme width calculation based on string-width (https://github.com/sindresorhus/string-width).
+  Copyright (c) Sindre Sorhus (MIT License).
+
+- packages/mcp/src/oauth/{discovery,flow,types}.ts
+  Adapted from modelcontextprotocol/typescript-sdk v1.29.0
+  (full notice in packages/mcp/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt).
+  Copyright (c) 2024 Anthropic, PBC (MIT License).
+
+- packages/schema/src/coerce.ts, packages/schema/src/formats/index.ts, and
+  packages/schema/src/formats/typebox/**
+  Value coercion rules and JSON Schema 2020-12 format validators adapted from
+  TypeBox 1.3.27 (https://github.com/sinclairzx81/typebox; full notice in
+  packages/schema/THIRD_PARTY_NOTICES/typebox-LICENSE).
+  Copyright (c) 2017-2026 Haydn Paterson (MIT License).
+
+- packages/ai/test/streaming-json.test.ts (PARTIAL_JSON_VECTORS, lines 417-436)
+  Test vectors adapted from partial-json-parser-js
+  (https://github.com/promplate/partial-json-parser-js/blob/main/tests/examples.test.js).
+  Copyright (c) promplate contributors (MIT License).
+
+- packages/ai/test/streaming-json.test.ts (FIX_JSON_VECTORS, lines 438-505)
+  Test vectors adapted from Vercel AI SDK fix-json.test.ts
+  (https://github.com/vercel/ai/blob/main/packages/ai/src/util/fix-json.test.ts).
+  Copyright (c) Vercel, Inc. (Apache License 2.0,
+  https://www.apache.org/licenses/LICENSE-2.0).
+  Apache-2.0 Section 4(b) modification notice: Upstream test strings were
+  adapted into [input, expected] tuples using JSON.parse() of the repaired
+  output, and trailing-dot numeric expectations ("12." and "12.e") were
+  modified to expect undefined to match StreamingJsonParser behavior.
+
+- Test fixtures (development/testing only):
+  - packages/schema/test/fixtures/json-schema-test-suite/LICENSE:
+    Copyright (c) 2012 Julian Berman (MIT License).
+  - packages/ai/test/data/json-test-suite.json:
+    Copyright (c) 2016 Nicolas Seriot (MIT License).
+
+================================================================================
+3. KEY BUNDLED AND RUNTIME DEPENDENCIES
+================================================================================
+
+All runtime dependencies use permissive OSI-approved licenses:
+- @anthropic-ai/sdk (MIT)
+- openai (Apache-2.0)
+- @google/genai (Apache-2.0)
+- @aws-sdk/client-bedrock-runtime (Apache-2.0)
+- undici (MIT)
+- quickjs-wasi (MIT)
+- @silvia-odwyer/photon-node (Apache-2.0)
+- chalk, diff, highlight.js, ignore, jiti, marked, minimatch, proper-lockfile,
+  semver, typebox, yaml (MIT / BSD-3-Clause / ISC)
+
+Full license texts for installed npm packages are located in
+node_modules/<package>/LICENSE (or LICENSE.md / LICENSE.txt).
+
+Development-only weak-copyleft lockfile dependencies (not bundled in runtime
+dist/ outputs):
+- lightningcss v1.33.0 (MPL-2.0) — 12 dev-only packages in package-lock.json
+  (lightningcss, lightningcss-android-arm64, lightningcss-darwin-arm64,
+  lightningcss-darwin-x64, lightningcss-freebsd-x64,
+  lightningcss-linux-arm-gnueabihf, lightningcss-linux-arm64-gnu,
+  lightningcss-linux-arm64-musl, lightningcss-linux-x64-gnu,
+  lightningcss-linux-x64-musl, lightningcss-win32-arm64-msvc,
+  lightningcss-win32-x64-msvc), pulled transitively by vitest/vite for local
+  testing only.
+  Source code (MPL-2.0 Section 3.2(a)): https://github.com/parcel-bundler/lightningcss
+
+================================================================================
+4. THIRD-PARTY PROVIDER OAUTH CLIENT IDS & TERMS OF SERVICE BOUNDARIES
+================================================================================
+
+pignull is an independent open-source project and is not affiliated with,
+endorsed by, or sponsored by any third-party AI model or gateway provider.
+Connecting to any third-party provider API or subscription is strictly
+user-initiated and governed exclusively by that provider's own Terms of
+Service, privacy policy, and acceptable-use policies.
+
+Public third-party subscription OAuth client IDs retained solely to support
+user-initiated sign-in (each overridable via environment variable):
+- OpenAI ChatGPT dynamic client registration (packages/ai/src/auth/oauth/openai-chatgpt.ts)
+  Default client ID: dynamic_agent_client
+  Env override:      PIGNULL_OPENAI_CHATGPT_OAUTH_CLIENT_ID
+- OpenAI Codex (packages/ai/src/auth/oauth/openai-codex.ts)
+  Default client ID: app_EMoamEEZ73f0CkXaXp7hrann
+  Env override:      PIGNULL_CODEX_OAUTH_CLIENT_ID
+- xAI (packages/ai/src/auth/oauth/xai.ts)
+  Default client ID: b1a00492-073a-47ea-816f-4c329264a828
+  Env override:      PIGNULL_XAI_OAUTH_CLIENT_ID
+- Kimi Code (packages/ai/src/auth/oauth/kimi-coding.ts)
+  Default client ID: 17e5f671-d194-4dfb-9706-5516cb48c098
+  Env override:      PIGNULL_KIMI_OAUTH_CLIENT_ID
+- Meta (packages/ai/src/auth/oauth/meta.ts)
+  Default client ID: 1031625952748946
+  Env override:      PIGNULL_META_OAUTH_CLIENT_ID
+
+Provider integrations without a shared public OAuth client ID do not embed
+upstream or third-party editor credentials and require explicit user
+configuration:
+- GitHub Copilot: set PIGNULL_GITHUB_COPILOT_CLIENT_ID
+- Radius gateway: set PIGNULL_RADIUS_OAUTH_CLIENT_ID
+- GitLab Duo (example extension): set PIGNULL_GITLAB_DUO_OAUTH_CLIENT_ID (or GITLAB_DUO_OAUTH_CLIENT_ID)

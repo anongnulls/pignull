@@ -1,0 +1,39 @@
+pignull
+Copyright (c) 2026 Earendil Inc.
+Copyright (c) 2026 pignull contributors
+
+pignull is an independent, MIT-licensed, source-only fork of earendil-works/pi
+(https://github.com/earendil-works/pi), maintained at
+https://github.com/tenignull/pignull.
+
+Non-Affiliation Notice
+----------------------
+pignull is an independent project and is not affiliated with, endorsed by, or
+sponsored by Earendil Inc., or by any third-party AI model, gateway, or
+platform provider. All product names, trademarks, and registered trademarks are
+the property of their respective owners and are referenced solely for truthful
+attribution and interoperability.
+
+Source-Only Distribution
+------------------------
+pignull is distributed strictly as source code from
+https://github.com/tenignull/pignull. There are no official prebuilt binaries,
+installers, or packages on npm, PyPI, crates.io, or Homebrew.
+
+Third-Party Provider & OAuth Credential Notice
+----------------------------------------------
+pignull does not reuse upstream-registered OAuth client credentials or spoofed
+editor headers. Where a third-party provider documents a public client ID for
+user-initiated subscription sign-in, that client ID is overridable via
+PIGNULL_*_OAUTH_CLIENT_ID environment variables. Any connection to a
+third-party provider is strictly user-initiated and governed by that provider's
+own Terms of Service and privacy policy.
+
+Third-Party Licenses and Attributions
+-------------------------------------
+See THIRD_PARTY_LICENSES.txt for full license texts, copyright notices,
+Apache-2.0 Section 4(b) modification notices (including adapted Vercel AI SDK
+test vectors), BSD-3-Clause and MIT vendored notices (Highlight.js, marked,
+marked-cjk-friendly, partial-json, TypeBox), and source availability pointers
+for development-only MPL-2.0 lockfile dependencies (lightningcss,
+https://github.com/parcel-bundler/lightningcss).

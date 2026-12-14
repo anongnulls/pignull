@@ -1,0 +1,39 @@
+{
+	"name": "pignull",
+	"private": true,
+	"license": "MIT",
+	"type": "module",
+	"workspaces": [
+		"packages/*",
+		"packages/coding-agent/examples/extensions/with-deps",
+		"packages/coding-agent/examples/extensions/custom-provider-anthropic"
+	],
+	"scripts": {
+		"clean": "npm run clean --workspaces --if-present",
+		"build": "npm run build:offline",
+		"build:offline": "cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../tui && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../ai && npm run build:offline && cd ../agent && npm run build && cd ../coding-agent && npm run build",
+		"build:native:darwin": "npm --prefix packages/tui run build:native:darwin",
+		"build:native:linux": "npm --prefix packages/tui run build:native:linux",
+		"build:native:win32": "npm --prefix packages/tui run build:native:win32",
+		"audit:privacy": "node scripts/audit-privacy.mjs",
+		"test:egress": "node scripts/test-egress.mjs",
+		"typecheck": "tsc --noEmit",
+		"check": "npm run build:offline && npm run audit:privacy && npm run test:egress",
+		"test": "npm run test --workspace packages --if-present"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.3.5",
+		"@biomejs/wasm-nodejs": "2.3.5",
+		"@types/node": "22.19.19",
+		"esbuild": "0.28.2",
+		"typescript": "7.0.2",
+		"yaml": "2.9.0"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"version": "1.9.1-pignull.1",
+	"overrides": {
+		"protobufjs": "7.6.6"
+	}
+}

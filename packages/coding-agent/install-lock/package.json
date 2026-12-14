@@ -1,0 +1,15 @@
+{
+	"name": "@earendil-works/pi-coding-agent-install",
+	"version": "1.9.1",
+	"private": true,
+	"description": "Dependency lock for the pignull Nix package.",
+	"dependencies": {
+		"@earendil-works/pi-coding-agent": "1.9.1"
+	},
+	"overrides": {
+		"protobufjs": "7.6.6"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}

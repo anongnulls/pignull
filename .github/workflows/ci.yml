@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install just 1.59.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64)
+              target=x86_64-unknown-linux-musl
+              digest=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e
+              ;;
+            macOS/ARM64)
+              target=aarch64-apple-darwin
+              digest=6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d
+              ;;
+            *) echo "Unsupported runner $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/just-tool"
+          cd "$RUNNER_TEMP/just-tool"
+          curl -fsSL --retry 3 "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-${target}.tar.gz" -o just.tar.gz
+          echo "$digest  just.tar.gz" | shasum -a 256 -c -
+          tar -xzf just.tar.gz just
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Install Linux build and sandbox tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -o Acquire::Languages=none
+          sudo apt-get install -y --no-install-recommends build-essential iproute2 util-linux strace libxcb1-dev pkg-config xvfb xclip
+          command -v cc
+          command -v Xvfb
+          command -v xclip
+          pkg-config --exists xcb
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
+
+      - name: Install from locked sources
+        env:
+          PIGNULL_BIN_DIR: ${{ runner.temp }}/bin
+        run: |
+          just install
+          test -x "$PIGNULL_BIN_DIR/pignull"
+
+      - name: Build, audit and test in an OS sandbox
+        env:
+          PIGNULL_REQUIRE_OS_SANDBOX: "1"
+        run: just check
+
+      - name: Test the native terminal helpers
+        working-directory: packages/tui
+        run: node --test test/native*.test.ts
+
+      - name: Test repository checks and merge handling
+        run: node --test scripts/audit-repository.test.mjs scripts/sync-upstream.test.mjs

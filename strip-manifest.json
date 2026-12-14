@@ -1,0 +1,171 @@
+{
+  "version": 2,
+  "upstreamRepo": "earendil-works/pi",
+  "upstreamBaselineTag": "pi-baseline",
+  "upstreamBaselineCommit": "6e1bc6f77f8096a431f6e41fe9d193eb67a73ade",
+  "historyMode": "scrubbed-baseline",
+  "description": "Declarative deletion and ban manifest for pignull. Swept unconditionally by scripts/sync-upstream.mjs and verified on every commit by scripts/audit-privacy.mjs.",
+  "deletePaths": [
+    ".agents",
+    ".claude",
+    ".codex",
+    ".cursor",
+    ".cursorrules",
+    ".gemini",
+    ".github/ISSUE_TEMPLATE",
+    ".github/copilot-instructions.md",
+    ".husky",
+    ".opencode",
+    ".pi",
+    ".vscode",
+    ".zed",
+    "CLAUDE.md",
+    "apps/p2",
+    "apps/p2-mac",
+    "apps/p4",
+    "apps/p4-mac",
+    "apps/p4-windows",
+    "packages/chord",
+    "packages/coding-agent/examples/extensions/claude-rules.ts",
+    "packages/coding-agent/examples/extensions/doom-overlay",
+    "packages/coding-agent/examples/extensions/gondolin",
+    "packages/durable",
+    "packages/env",
+    "packages/evals",
+    "pi-test.bat",
+    "pi-test.ps1",
+    "pi-test.sh",
+    "scripts/auto-pi.sh",
+    "scripts/check-package-install.mjs",
+    "scripts/check-released-changelogs.mjs",
+    "scripts/generate-coding-agent-install-lock.mjs",
+    "scripts/local-release.mjs",
+    "scripts/pack-packages.mjs",
+    "scripts/preview-packages.mjs",
+    "scripts/publish-model-catalog.mjs",
+    "scripts/publish-release-announcement.mjs",
+    "scripts/publish.mjs",
+    "scripts/release-notes.mjs",
+    "scripts/release.mjs",
+    "scripts/tool-stats.ts",
+    "scripts/update-model-catalog-pin.mjs",
+    "scripts/use-local-packages.mjs",
+    ".github/CODEOWNERS",
+    ".github/dependabot.yml",
+    ".github/actions",
+    ".github/scripts",
+    ".github/APPROVED_CONTRIBUTORS",
+    "packages/tui/native/linux/prebuilds",
+    "packages/tui/native/darwin/prebuilds",
+    "packages/tui/native/win32/prebuilds",
+    "packages/coding-agent/src/modes/interactive/components/easter-egg-3d.ts",
+    "packages/coding-agent/src/modes/interactive/components/easter-egg-3d.lazy.ts",
+    "packages/coding-agent/src/modes/interactive/components/easter-egg-radius.ts",
+    "packages/ai/src/auth/oauth/anthropic.ts",
+    "packages/ai/test/anthropic-oauth.test.ts",
+    "packages/coding-agent/docs/how-pi-works.md",
+    "packages/coding-agent/docs/images/doom-extension.png",
+    "packages/coding-agent/docs/images/exy.png",
+    "packages/coding-agent/docs/images/interactive-mode.png",
+    "packages/coding-agent/docs/images/tree-view.png",
+    "packages/coding-agent/src/modes/interactive/assets/clankolas.png"
+  ],
+  "deleteWorkflowGlobs": [
+    ".github/workflows/*.yml"
+  ],
+  "preserveWorkflows": [
+    ".github/workflows/ci.yml"
+  ],
+  "bannedDependencies": {
+    "js": [
+      "@earendil-works/chord",
+      "@earendil-works/pi-durable",
+      "@earendil-works/pi-env",
+      "@earendil-works/gondolin",
+      "@opentelemetry/api",
+      "@opentelemetry/exporter-metrics-otlp-http",
+      "@opentelemetry/exporter-trace-otlp-http",
+      "@opentelemetry/sdk-node",
+      "@sentry/core",
+      "@sentry/node",
+      "discord.js",
+      "latest-version",
+      "posthog-js",
+      "posthog-node",
+      "update-notifier"
+    ]
+  },
+  "bannedDomains": [
+    "pi.dev",
+    "radius.pi.dev",
+    "radius.earendil.com",
+    "dl.earendil.com",
+    "pkg.earendil.com",
+    "rdtun.com",
+    "github.com/sharkdp/fd",
+    "github.com/BurntSushi/ripgrep",
+    "posthog.com",
+    "i.posthog.com",
+    "us.i.posthog.com",
+    "eu.i.posthog.com",
+    "sentry.io",
+    "us.sentry.io",
+    "ingest.sentry.io",
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "redirector.gvt1.com",
+    "statsigapi.net"
+  ],
+  "pinnedBinaryDigests": {
+    "packages/ai/test/data/red-circle.png": "8a0661c7398b69a4051a47733b6ed5540b23549f2245ba2d608fd9d050b7e919",
+    "node_modules/quickjs-wasi/quickjs.wasm": "d4c9375f2b1ca4dc95f72c8aa2982a7a9951ac8011490d79c6582df732b4bbd9",
+    "node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm": "10468181565c56004c867f3a4af96f89a0ef5a63a72f2b5fb12c1f1992a3615c"
+  },
+  "allowedOAuthClientIds": [
+    {
+      "provider": "openai-chatgpt",
+      "clientId": "dynamic_agent_client",
+      "envOverride": "PIGNULL_OPENAI_CHATGPT_OAUTH_CLIENT_ID",
+      "note": "Public OpenAI ChatGPT dynamic client registration identifier; overridable via environment variable."
+    },
+    {
+      "provider": "openai-codex",
+      "clientId": "app_EMoamEEZ73f0CkXaXp7hrann",
+      "envOverride": "PIGNULL_CODEX_OAUTH_CLIENT_ID",
+      "note": "Public OpenAI Codex subscription OAuth client ID; overridable via environment variable."
+    },
+    {
+      "provider": "xai",
+      "clientId": "b1a00492-073a-47ea-816f-4c329264a828",
+      "envOverride": "PIGNULL_XAI_OAUTH_CLIENT_ID",
+      "note": "Public xAI subscription OAuth client ID; overridable via environment variable."
+    },
+    {
+      "provider": "kimi-coding",
+      "clientId": "17e5f671-d194-4dfb-9706-5516cb48c098",
+      "envOverride": "PIGNULL_KIMI_OAUTH_CLIENT_ID",
+      "note": "Public Kimi Code subscription OAuth client ID; overridable via environment variable."
+    },
+    {
+      "provider": "meta",
+      "clientId": "1031625952748946",
+      "envOverride": "PIGNULL_META_OAUTH_CLIENT_ID",
+      "note": "Public Meta Muse subscription OAuth client ID; overridable via environment variable."
+    }
+  ],
+  "devOnlyLockfileAllowlist": [
+    "lightningcss",
+    "lightningcss-*"
+  ],
+  "allowedVendorDirs": [
+    "packages/coding-agent/src/core/export-html/vendor"
+  ],
+  "requiredDistNotices": [
+    "packages/coding-agent/dist/LICENSE",
+    "packages/coding-agent/dist/NOTICE",
+    "packages/coding-agent/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/coding-agent/dist/core/export-html/vendor/LICENSE"
+  ]
+}

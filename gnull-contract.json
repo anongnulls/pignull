@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "name": "pignull",
+  "envPrefix": "PIGNULL",
+  "upstreamRepo": "earendil-works/pi",
+  "upstreamUrl": "https://github.com/earendil-works/pi.git",
+  "baselineTag": "pi-baseline",
+  "baselineCommit": "6e1bc6f77f8096a431f6e41fe9d193eb67a73ade",
+  "historyMode": "scrubbed-baseline",
+  "stack": "TypeScript / Node.js (>=22.19) + N-API clipboard addon + QuickJS WASI codemode",
+  "distributionPolicy": "source-only",
+  "tagFormat": "v<upstream>-pignull.<n>",
+  "refPolicy": {
+    "tagRegex": "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
+    "shaRegex": "^[0-9a-fA-F]{40}$",
+    "allowSha": true
+  },
+  "securityModules": [
+    "packages/ai/src/isolation.ts",
+    "packages/ai/src/utils/ambient-auth.ts",
+    "packages/coding-agent/src/security/egress-firewall.ts",
+    "packages/coding-agent/src/utils/version-check.ts",
+    "packages/coding-agent/src/utils/tools-manager.ts",
+    "packages/coding-agent/src/core/remote-catalog-provider.ts",
+    "scripts/audit-privacy.mjs",
+    "scripts/test-egress.mjs"
+  ],
+  "commands": {
+    "install": "just install",
+    "build": "just build",
+    "auditPrivacy": "just audit-privacy",
+    "testEgress": "just test-egress",
+    "syncUpstream": "just sync-upstream <ref>",
+    "check": "just check"
+  }
+}

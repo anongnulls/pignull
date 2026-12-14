@@ -1,0 +1,199 @@
+import { execFileSync } from "node:child_process";
+import dns from "node:dns";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
+import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
+import { afterEach, describe, expect, it } from "vitest";
+import { getAgentDir } from "../src/config.ts";
+import { exportFromFile } from "../src/core/export-html/index.ts";
+import { PignullEgressBlockedError } from "../src/security/egress-firewall.ts";
+import { remapAnsiToMonochrome, sanitizeChildAnsiSgr } from "../src/utils/ansi.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	delete process.env.PIGNULL_STRICT_EGRESS;
+	delete process.env.PIGNULL_ALLOWED_EGRESS_HOSTS;
+	delete process.env.PIGNULL_HOME;
+	for (const dir of tempDirs.splice(0)) {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+describe("pignull egress firewall, host isolation, and monochrome surface regressions", () => {
+	it("isolates PIGNULL_HOME away from default agent directory", () => {
+		const isolated = makeTempDir("pignull-home-");
+		process.env.PIGNULL_HOME = isolated;
+		expect(path.resolve(getAgentDir())).toBe(path.resolve(path.join(isolated, "agent")));
+	});
+
+	it("blocks metadata endpoints, IPv6-mapped IPv4, octal IMDS, strict egress bypasses, DNS, and eval Workers", async () => {
+		for (const url of [
+			"http://169.254.169.254/latest/meta-data/",
+			"http://[::ffff:169.254.169.254]/latest/meta-data/",
+			"http://[::ffff:a9fe:a9fe]/",
+			"http://0251.0376.0251.0376/",
+			"http://2852039166/",
+			"http://[fd00:ec2::254]/",
+		]) {
+			expect(() => fetch(url)).toThrow(PignullEgressBlockedError);
+		}
+
+		process.env.PIGNULL_STRICT_EGRESS = "1";
+		process.env.PIGNULL_ALLOWED_EGRESS_HOSTS = "api.anthropic.com";
+
+		expect(() => fetch("http://[::ffff:1.1.1.1]/")).toThrow(PignullEgressBlockedError);
+		expect(() => fetch("http://[fe80::1]/")).toThrow(PignullEgressBlockedError);
+		expect(() => fetch("http://0.0.0.0:1/")).toThrow(PignullEgressBlockedError);
+		expect(() => net.connect({ host: "::ffff:1.1.1.1", port: 80 })).toThrow(PignullEgressBlockedError);
+		expect(() => dns.lookup("evil.example", () => {})).toThrow(PignullEgressBlockedError);
+		expect(() => new Worker("fetch('http://1.1.1.1')", { eval: true })).toThrow(PignullEgressBlockedError);
+	});
+
+	it("enforces borderless achromatic monochrome across oauth-page and export-html output", async () => {
+		for (const html of [oauthSuccessHtml("Done"), oauthErrorHtml("Failed", "details")]) {
+			const borders = html.match(/border(?:-(?:top|right|bottom|left))?\s*:\s*([^;\n}]+)/gi) ?? [];
+			const badBorders = borders.filter((decl) => !/:\s*(?:0|0px|none)\b/i.test(decl));
+			expect(badBorders).toEqual([]);
+
+			const hexes = [...html.matchAll(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g)].map((m) => m[0]);
+			const chromatic = hexes.filter((hex) => {
+				const raw = hex.slice(1).toLowerCase();
+				if (raw.length === 3) return !(raw[0] === raw[1] && raw[1] === raw[2]);
+				return !(raw.slice(0, 2) === raw.slice(2, 4) && raw.slice(2, 4) === raw.slice(4, 6));
+			});
+			expect(chromatic).toEqual([]);
+		}
+
+		const tmp = makeTempDir("pignull-export-");
+		process.env.PIGNULL_HOME = tmp;
+		const sessionPath = path.join(tmp, "session.jsonl");
+		const outPath = path.join(tmp, "out.html");
+		fs.writeFileSync(
+			sessionPath,
+			[
+				JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-01-01T00:00:00Z", cwd: tmp }),
+				JSON.stringify({
+					type: "message",
+					id: "m1",
+					parentId: null,
+					timestamp: "2026-01-01T00:00:01Z",
+					message: { role: "user", content: "hi" },
+				}),
+				JSON.stringify({
+					type: "message",
+					id: "m2",
+					parentId: "m1",
+					timestamp: "2026-01-01T00:00:02Z",
+					message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+				}),
+			].join("\n"),
+		);
+
+		await exportFromFile(sessionPath, outPath);
+		const exported = fs.readFileSync(outPath, "utf-8");
+		const styleMatch = exported.match(/<style>([\s\S]*?)<\/style>/);
+		expect(styleMatch).not.toBeNull();
+		const css = styleMatch![1]!;
+		const nonZeroCssBorders = [
+			...css.matchAll(/(?:^|[;\s{])(border(?:-(?:top|right|bottom|left))?\s*:\s*[^;\n}]+)/gi),
+		]
+			.map((m) => m[1]!)
+			.filter((decl) => !/:\s*(?:0|0px|none)\b/i.test(decl));
+		expect(nonZeroCssBorders).toEqual([]);
+
+		const cssHexes = [...css.matchAll(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g)].map((m) => m[0]);
+		const chromaticCss = cssHexes.filter((hex) => {
+			const raw = hex.slice(1).toLowerCase();
+			if (raw.length === 3) return !(raw[0] === raw[1] && raw[1] === raw[2]);
+			return !(raw.slice(0, 2) === raw.slice(2, 4) && raw.slice(2, 4) === raw.slice(4, 6));
+		});
+		expect(chromaticCss).toEqual([]);
+	});
+
+	it("remaps 16-color, 256-color, 24-bit RGB, and colon-separated SGR child output to neutral R==G==B", () => {
+		const sample =
+			"\x1b[31mred\x1b[0m \x1b[38;5;196m256\x1b[0m \x1b[38;2;255;20;30mrgb\x1b[0m \x1b[38:2::255:20:30mcolon\x1b[0m";
+		for (const mode of ["dark", "light"] as const) {
+			const remapped = remapAnsiToMonochrome(sanitizeChildAnsiSgr(sample), mode);
+			for (const match of remapped.matchAll(/\x1b\[([0-9;:]*)m/g)) {
+				const params = match[1]!;
+				if (!params || params === "0") continue;
+				const parts = params.split(";");
+				for (let i = 0; i < parts.length; i++) {
+					const code = Number(parts[i]);
+					expect(code >= 30 && code <= 37).toBe(false);
+					expect(code >= 90 && code <= 97).toBe(false);
+					expect(code >= 40 && code <= 47).toBe(false);
+					expect(code >= 100 && code <= 107).toBe(false);
+					if (code === 38 || code === 48) {
+						expect(parts[i + 1]).toBe("2");
+						expect(parts[i + 2]).toBe(parts[i + 3]);
+						expect(parts[i + 3]).toBe(parts[i + 4]);
+						i += 4;
+					}
+				}
+			}
+		}
+	});
+
+	it("restores OSC 110/111/112, cursor, and Mode 2031 on SIGTERM in a real PTY", async () => {
+		const cliBundle = path.resolve(import.meta.dirname, "../dist/bundle/cli.js");
+		if (!fs.existsSync(cliBundle)) return;
+
+		const home = makeTempDir("pignull-pty-");
+		const agentDir = path.join(home, "agent");
+		fs.mkdirSync(agentDir, { recursive: true });
+		fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ tuiMode: "fullscreen" }));
+
+		const pythonCheck = execFileSync(
+			"python3",
+			[
+				"-c",
+				`
+import os, pty, select, signal, subprocess, termios, time
+m, s = pty.openpty()
+attrs = termios.tcgetattr(s); attrs[3] &= ~termios.ECHO; termios.tcsetattr(s, termios.TCSANOW, attrs)
+env = os.environ.copy(); env.pop("TMUX", None); env["TERM"] = "xterm-256color"; env["COLORTERM"] = "truecolor"; env["PIGNULL_HOME"] = ${JSON.stringify(home)}
+p = subprocess.Popen(["node", ${JSON.stringify(cliBundle)}, "--no-session"], stdin=s, stdout=s, stderr=s, env=env, close_fds=True, preexec_fn=os.setsid)
+os.close(s)
+out = bytearray(); replied = False; killed = False; t0 = time.monotonic()
+while time.monotonic() - t0 < 4.0:
+    r, _, _ = select.select([m], [], [], 0.05)
+    if r:
+        c = os.read(m, 8192)
+        if not c: break
+        out.extend(c)
+        if not replied and b"\\x1b[c" in out:
+            for part in (b"\\x1b]11;rgb:0000/2b2b/3636\\x07", b"\\x1b]10;rgb:8383/9494/9696\\x07", b"\\x1b[?62;1c"):
+                os.write(m, part); time.sleep(0.01)
+            replied = True
+    if not killed and time.monotonic() - t0 > 1.2:
+        os.kill(p.pid, signal.SIGTERM); killed = True
+    if p.poll() is not None:
+        while select.select([m], [], [], 0.05)[0]:
+            c2 = os.read(m, 8192)
+            if not c2: break
+            out.extend(c2)
+        break
+if p.poll() is None: p.kill()
+os.close(m); p.wait()
+for seq in (b"\\x1b[?2031h", b"\\x1b]11;#000000\\x07", b"\\x1b]111\\x07", b"\\x1b]110\\x07", b"\\x1b]112\\x07", b"\\x1b[0 q", b"\\x1b[?2031l"):
+    assert seq in out, f"missing {seq!r}"
+print("PTY_OK")
+`,
+			],
+			{ encoding: "utf-8", timeout: 10000 },
+		);
+		expect(pythonCheck.trim()).toBe("PTY_OK");
+	});
+});

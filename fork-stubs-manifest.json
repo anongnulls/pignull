@@ -1,0 +1,304 @@
+{
+  "version": 1,
+  "description": "Protected local-only runtime, isolated-home, and monochrome theme files restored automatically by scripts/sync-upstream.mjs.",
+  "protectedStubs": [
+    "AGENTS.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_LICENSES.txt",
+    "packages/coding-agent/src/core/export-html/vendor/LICENSE",
+    "packages/coding-agent/src/security/egress-firewall.ts",
+    "packages/coding-agent/src/cli/setup.ts",
+    "packages/coding-agent/src/rpc-entry.ts",
+    "packages/coding-agent/src/utils/version-check.ts",
+    "packages/coding-agent/src/utils/tools-manager.ts",
+    "packages/coding-agent/src/core/remote-catalog-provider.ts",
+    "packages/coding-agent/src/core/client-identity.ts",
+    "packages/coding-agent/src/core/radius.ts",
+    "packages/coding-agent/src/core/radius-mcp.ts",
+    "packages/coding-agent/src/core/bug-report-upload.ts",
+    "packages/coding-agent/src/core/settings-defaults.ts",
+    "packages/coding-agent/src/modes/interactive/session-share.ts",
+    "packages/coding-agent/src/modes/interactive/theme/system-theme.ts",
+    "packages/coding-agent/src/modes/interactive/components/pi-logo.ts",
+    "packages/coding-agent/src/modes/interactive/components/provider-brand.ts",
+    "packages/coding-agent/src/modes/interactive/components/earendil-announcement.ts",
+    "packages/ai/src/utils/identity.ts",
+    "packages/ai/src/providers/radius-config.ts",
+    "README.md",
+    "PRIVACY_AUDIT.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "Justfile",
+    "gnull-contract.json",
+    "fork-stubs-manifest.json",
+    "strip-manifest.json",
+    "scripts/audit-privacy.mjs",
+    "scripts/test-bundled-worker.mjs",
+    "scripts/test-egress.mjs",
+    "scripts/sync-upstream.mjs",
+    "packages/tui/native/build.mjs",
+    "packages/tui/src/native-platform.ts",
+    "packages/tui/native/darwin/build.sh",
+    "packages/tui/native/linux/build.sh",
+    "packages/tui/native/win32/build.mjs",
+    "scripts/audit-repository.mjs",
+    "scripts/sync-upstream.test.mjs",
+    "scripts/audit-repository.test.mjs",
+    "packages/coding-agent/src/modes/interactive/theme/mono-dark.json",
+    "packages/coding-agent/src/modes/interactive/theme/mono-light.json",
+    "packages/coding-agent/src/modes/interactive/theme/terminal-theme.ts",
+    "packages/coding-agent/src/core/tool-network.ts",
+    "packages/ai/src/api/sdk-fetch.ts",
+    "packages/coding-agent/src/modes/interactive/components/armin.ts",
+    "packages/coding-agent/src/modes/interactive/components/first-time-setup.ts",
+    "scripts/check-model-catalog-compat.mjs",
+    "packages/ai/test/oauth.ts",
+    "packages/ai/test/oauth-profile.test.ts",
+    "packages/ai/src/isolation.ts",
+    "packages/ai/src/utils/ambient-auth.ts",
+    "packages/ai/test/isolation.test.ts",
+    "packages/ai/src/api/claude-code.ts",
+    "packages/ai/src/providers/claude-code.ts",
+    "packages/ai/test/claude-code.test.ts",
+    "packages/coding-agent/test/export-html-theme.test.ts",
+    "packages/coding-agent/test/tool-network.test.ts",
+    "scripts/build-coding-agent-bundle.mjs",
+    "packages/coding-agent/test/utilities.ts",
+    "packages/coding-agent/docs/how-it-works.md",
+    "packages/codemode/src/runtime/host.ts",
+    "packages/codemode/test/worker-lifetime.test.ts",
+    "packages/coding-agent/test/theme-controller.test.ts",
+    "packages/coding-agent/test/interactive-tui.test.ts",
+    "packages/coding-agent/docs/sdk.md",
+    "packages/coding-agent/docs/settings.md",
+    "packages/coding-agent/schemas/mcp.schema.json",
+    "packages/coding-agent/schemas/settings.schema.json",
+    "packages/coding-agent/schemas/theme.schema.json",
+    "packages/coding-agent/src/core/mcp-config-schema.ts",
+    "packages/coding-agent/src/core/package-manager.ts",
+    "packages/coding-agent/src/core/sdk.ts",
+    "packages/coding-agent/src/core/session-manager.ts",
+    "packages/coding-agent/src/core/settings-schema.ts",
+    "packages/coding-agent/src/modes/interactive/theme/theme-schema.ts",
+    "packages/coding-agent/src/modes/interactive/theme/theme-tokens.ts",
+    "packages/coding-agent/test/config-schemas.test.ts",
+    "packages/coding-agent/scripts/migrate-sessions.sh",
+    "scripts/coding-agent-smoke.mjs",
+    "scripts/cost.ts",
+    "scripts/edit-tool-stats.mjs",
+    "scripts/profile-coding-agent-node.mjs",
+    "scripts/read-tool-stats.mjs",
+    "scripts/session-context-stats.mjs",
+    "scripts/session-transcripts.ts",
+    "scripts/smoke-test-codemode-binary.mjs",
+    "scripts/stats.ts",
+    "scripts/session-paths.mjs",
+    "scripts/session-paths.test.mjs",
+    "scripts/test-profile.mjs",
+    "packages/coding-agent/src/core/agent-session.ts",
+    "packages/coding-agent/test/sdk-session-manager.test.ts",
+    "packages/coding-agent/test/system-prompt-updates.test.ts",
+    "packages/coding-agent/src/core/project-trust.ts",
+    "packages/coding-agent/src/core/slash-commands.ts",
+    "packages/coding-agent/test/interactive-labels.test.ts",
+    "docs/INSTALL.md"
+  ],
+  "themeOverrides": [
+    {
+      "path": "packages/coding-agent/src/modes/interactive/theme/mono-dark.json",
+      "reason": "Achromatic dark theme palette (#000000 background, R==G==B, WCAG >= 4.5:1).",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/theme/mono-light.json",
+      "reason": "Achromatic light theme palette (#FFFFFF background, R==G==B, WCAG >= 4.5:1).",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/theme/system-theme.ts",
+      "reason": "Pure monochrome system theme generator with explicit 24-bit dark fallback and zero ANSI palette color leaks.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/theme/theme.ts",
+      "reason": "Use system appearance with mono-dark and mono-light while keeping alternate themes selectable.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+      "reason": "Preserve monochrome transcript cells on fullscreen exit after restoring the host palette.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/theme/theme-controller.ts",
+      "reason": "Observe system and terminal appearance changes and preserve each selected theme.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/theme/apple-terminal-chrome.ts",
+      "reason": "Apple Terminal per-tab monochrome canvas sync with exit and theme-switch profile restoration.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/tui/src/tui.ts",
+      "reason": "Mode 2031 notifications/queries, fullscreen-only OSC 10/11/12 canvas overrides, inline cell-RGB painting, and signal/exit restoration.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/utils/ansi.ts",
+      "reason": "Grayscale RGB ANSI SGR remapping for child-tool output streams.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/bash-execution.ts",
+      "reason": "Remap child bash ANSI SGR sequences onto monochrome neutral RGB luminance when monochrome theme is active.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/export-html/index.ts",
+      "reason": "Use a scoped neutral export palette while retaining user-selected themes and attachment colors.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/export-html/template.html",
+      "reason": "Use a scoped neutral export palette while retaining user-selected themes and attachment colors.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/export-html/template.css",
+      "reason": "Use a scoped neutral export palette while retaining user-selected themes and attachment colors.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/export-html/ansi-to-html.ts",
+      "reason": "Use a scoped neutral export palette while retaining user-selected themes and attachment colors.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/export-html/tool-renderer.ts",
+      "reason": "Use a scoped neutral export palette while retaining user-selected themes and attachment colors.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/tool-execution.ts",
+      "reason": "Apply the active terminal palette to tool feedback and selection states, including startup before the main prompt.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/tools/renderers/read.ts",
+      "reason": "Apply the active terminal palette to tool feedback and selection states, including startup before the main prompt.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/cli/config-selector.ts",
+      "reason": "Apply the active terminal palette to tool feedback and selection states, including startup before the main prompt.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/cli/startup-ui.ts",
+      "reason": "Apply the active terminal palette to tool feedback and selection states, including startup before the main prompt.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/cli/session-picker.ts",
+      "reason": "Apply the active terminal palette to tool feedback and selection states, including startup before the main prompt.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/examples/extensions/subagent/index.ts",
+      "reason": "Respect theme.isMonochromeCanvas when rendering subagent activity.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/export-html/template.js",
+      "reason": "Pass the selected export theme to static HTML without affecting user media.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/agent-session.ts",
+      "reason": "Pass the selected export theme to static HTML without affecting user media.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/tui/src/canvas-colors.ts",
+      "reason": "Paint explicit foreground and ground for the default terminal theme and restore terminal state on exit.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/tui/src/tui-main-screen.ts",
+      "reason": "Paint explicit foreground and ground for the default terminal theme and restore terminal state on exit.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/tui/src/tui-alt-screen.ts",
+      "reason": "Paint explicit foreground and ground for the default terminal theme and restore terminal state on exit.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/dynamic-border.ts",
+      "reason": "Use the selected palette for terminal controls and suppress decorative frames in the default theme.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/custom-editor.ts",
+      "reason": "Use the selected palette for terminal controls and suppress decorative frames in the default theme.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/extension-editor.ts",
+      "reason": "Use the selected palette for terminal controls and suppress decorative frames in the default theme.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/extensions/mcp/ui.ts",
+      "reason": "Use the selected palette for terminal controls and suppress decorative frames in the default theme.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/footer.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/user-message.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/settings-selector.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/settings-submenu.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/session-selector.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/tree-selector.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/tui/src/components/select-list.ts",
+      "reason": "Use neutral controls and selection styles for the default terminal theme, preserving alternate palettes.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/main.ts",
+      "reason": "Honor the saved or requested theme for command-line HTML exports.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "scripts/session-report.mjs",
+      "reason": "Match session reports to the current system appearance while keeping chart annotations readable.",
+      "scope": "web-theme"
+    }
+  ]
+}
