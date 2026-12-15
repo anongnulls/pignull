@@ -460,6 +460,60 @@ function wrapWebSocket(wsCtor: typeof globalThis.WebSocket): typeof globalThis.W
 // workerData, never into the pinned worker source or the worker's Node options.
 declare const PIGNULL_CODEMODE_WORKER_DIGEST: string;
 
+function isDataUrlWorkerTarget(filename: unknown): boolean {
+	if (filename instanceof URL) {
+		return filename.protocol.toLowerCase() === "data:";
+	}
+	if (typeof filename === "string") {
+		return /^\s*data:/i.test(filename);
+	}
+	if (Buffer.isBuffer(filename)) {
+		return /^\s*data:/i.test(filename.toString("utf8"));
+	}
+	if (filename && typeof filename === "object") {
+		const candidate = filename as { protocol?: unknown; href?: unknown };
+		if (typeof candidate.protocol === "string" && candidate.protocol.trim().toLowerCase() === "data:") {
+			return true;
+		}
+		if (typeof candidate.href === "string" && /^\s*data:/i.test(candidate.href)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+const WORKER_PRIVILEGE_ENV_KEYS = ["PIGNULL_ALLOW_EVAL_WORKERS", "PIGNULL_ALLOW_UNGUARDED_WORKERS"] as const;
+const WORKER_STRICT_EGRESS_ENV_KEYS = ["PIGNULL_STRICT_EGRESS", "PIGNULL_ALLOWED_EGRESS_HOSTS"] as const;
+
+function syncParentEnvKey(target: NodeJS.Dict<string>, key: string): void {
+	for (const existingKey of Object.keys(target)) {
+		if (existingKey.toUpperCase() === key) {
+			delete target[existingKey];
+		}
+	}
+	if (process.env[key] !== undefined) {
+		target[key] = process.env[key];
+	}
+}
+
+function enforceWorkerEnvPolicy(rawEnv: workerThreads.WorkerOptions["env"]): workerThreads.WorkerOptions["env"] {
+	if (rawEnv === undefined || rawEnv === workerThreads.SHARE_ENV || typeof rawEnv !== "object" || rawEnv === null) {
+		return rawEnv;
+	}
+	const patchedEnv: NodeJS.Dict<string> = { ...rawEnv };
+	for (const key of WORKER_PRIVILEGE_ENV_KEYS) {
+		syncParentEnvKey(patchedEnv, key);
+	}
+	if (isStrictEgressEnabled()) {
+		for (const key of WORKER_STRICT_EGRESS_ENV_KEYS) {
+			syncParentEnvKey(patchedEnv, key);
+		}
+	} else if (process.env.PIGNULL_ALLOWED_EGRESS_HOSTS !== undefined) {
+		syncParentEnvKey(patchedEnv, "PIGNULL_ALLOWED_EGRESS_HOSTS");
+	}
+	return patchedEnv;
+}
+
 function packagedCodemodeWorker(filename: unknown, options: workerThreads.WorkerOptions): URL | undefined {
 	if (typeof PIGNULL_CODEMODE_WORKER_DIGEST === "undefined" || !(filename instanceof URL)) return undefined;
 	if (!Object.hasOwn(options, "workerData") || Object.keys(options).some((key) => key !== "workerData")) return undefined;
@@ -722,7 +776,8 @@ export function installEgressFirewall(): void {
 	const OrigWorker = workerThreads.Worker;
 	(workerThreads as unknown as { Worker: typeof workerThreads.Worker }).Worker = new Proxy(OrigWorker, {
 		construct(target, argArray, newTarget) {
-			const filename = argArray[0];
+			const rawFilename = argArray[0];
+			const filename = rawFilename instanceof URL ? new URL(rawFilename.href) : rawFilename;
 			const opts = (argArray[1] && typeof argArray[1] === "object" ? argArray[1] : {}) as workerThreads.WorkerOptions;
 			const isEval = Boolean(opts.eval);
 			if (isEval && process.env.PIGNULL_ALLOW_EVAL_WORKERS !== "1") {
@@ -744,6 +799,15 @@ export function installEgressFirewall(): void {
 					newTarget,
 				);
 			}
+			if (isDataUrlWorkerTarget(filename) && process.env.PIGNULL_ALLOW_EVAL_WORKERS !== "1") {
+				throw new PignullEgressBlockedError(
+					"worker_threads.Worker",
+					"<worker>",
+					"data: URL workers are blocked by pignull egress firewall",
+				);
+			}
+			const rawEnv = opts.env;
+			const enforcedEnv = enforceWorkerEnvPolicy(rawEnv);
 			const preloadUrl = resolveFirewallPreloadUrl();
 			if (!preloadUrl) {
 				if (process.env.PIGNULL_ALLOW_UNGUARDED_WORKERS !== "1") {
@@ -753,7 +817,14 @@ export function installEgressFirewall(): void {
 						"cannot inject egress firewall preload into worker thread",
 					);
 				}
-				return Reflect.construct(target, argArray, newTarget);
+				const unguardedOpts: workerThreads.WorkerOptions = { ...opts };
+				if (Object.hasOwn(opts, "eval")) {
+					unguardedOpts.eval = isEval;
+				}
+				if (rawEnv !== undefined) {
+					unguardedOpts.env = enforcedEnv;
+				}
+				return Reflect.construct(target, [filename, unguardedOpts], newTarget);
 			}
 			const existingExecArgv = Array.isArray(opts.execArgv) ? [...opts.execArgv] : [...process.execArgv];
 			const importFlag = `--import=${preloadUrl}`;
@@ -765,6 +836,9 @@ export function installEgressFirewall(): void {
 			const patchedOpts: workerThreads.WorkerOptions = { ...opts, execArgv: existingExecArgv };
 			if (Object.hasOwn(opts, "eval")) {
 				patchedOpts.eval = isEval;
+			}
+			if (rawEnv !== undefined) {
+				patchedOpts.env = enforcedEnv;
 			}
 			const patchedArgs = [filename, patchedOpts];
 			return Reflect.construct(target, patchedArgs, newTarget);

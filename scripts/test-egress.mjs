@@ -532,12 +532,16 @@ async function main() {
 		// Bypass regression: globalThis.WebSocket
 		assert.throws(() => new globalThis.WebSocket("wss://radius.pi.dev/ws"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
 
-		// Bypass regression: worker_threads.Worker eval bypass (boolean and truthy non-boolean) + execArgv ["--"]
+		// Bypass regression: worker_threads.Worker eval, data: URL, execArgv ["--"], and custom opts.env strict-egress override
 		assert.throws(() => new workerThreads.Worker("fetch('https://pi.dev')", { eval: true }), {
 			code: "ERR_PIGNULL_EGRESS_BLOCKED",
 		});
 		assert.throws(() => new workerThreads.Worker("fetch('https://pi.dev')", { eval: 1 }), {
 			code: "ERR_PIGNULL_EGRESS_BLOCKED",
+		});
+		assert.throws(() => new workerThreads.Worker(new URL("data:text/javascript,void 0")), {
+			code: "ERR_PIGNULL_EGRESS_BLOCKED",
+			target: "<worker>",
 		});
 		const workerProbeScript = path.join(tmpDir, "worker-dashdash-probe.mjs");
 		fs.writeFileSync(
@@ -565,6 +569,42 @@ try {
 			"ERR_PIGNULL_EGRESS_BLOCKED",
 			`Worker execArgv ["--"] bypassed firewall: ${dashDashWorkerResult}`,
 		);
+
+		const strictWorkerProbeScript = path.join(tmpDir, "worker-strict-env-probe.mjs");
+		fs.writeFileSync(
+			strictWorkerProbeScript,
+			`import { parentPort } from "node:worker_threads";
+import net from "node:net";
+try {
+	net.connect(443, "1.1.1.1");
+	parentPort.postMessage("BYPASSED");
+} catch (err) {
+	parentPort.postMessage(err?.code ?? String(err));
+}
+`,
+		);
+		process.env.PIGNULL_STRICT_EGRESS = "1";
+		process.env.PIGNULL_ALLOWED_EGRESS_HOSTS = "";
+		for (const customEnv of [
+			{ NODE_ENV: "production" },
+			{ ...process.env, PIGNULL_STRICT_EGRESS: "0", PIGNULL_ALLOWED_EGRESS_HOSTS: "1.1.1.1" },
+		]) {
+			const strictEnvWorkerResult = await new Promise((resolve, reject) => {
+				const w = new workerThreads.Worker(strictWorkerProbeScript, { env: customEnv });
+				w.once("message", (msg) => {
+					w.terminate().catch(() => {});
+					resolve(msg);
+				});
+				w.once("error", reject);
+			});
+			assert.equal(
+				strictEnvWorkerResult,
+				"ERR_PIGNULL_EGRESS_BLOCKED",
+				`Worker custom opts.env bypassed PIGNULL_STRICT_EGRESS=1: ${strictEnvWorkerResult}`,
+			);
+		}
+		delete process.env.PIGNULL_STRICT_EGRESS;
+		delete process.env.PIGNULL_ALLOWED_EGRESS_HOSTS;
 
 		// Bypass regression: built dist/bundle/index.js enforces string-port & tls.connect firewall on import
 		const bundleFwProbe = spawnSync(
@@ -1065,7 +1105,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 				AWS_SECRET_ACCESS_KEY: "sentinel-aws-secret",
 				GOOGLE_APPLICATION_CREDENTIALS: path.join(sentinelHostHome, ".config", "gcloud", "application_default_credentials.json"),
 				GOOGLE_CLOUD_PROJECT: "sentinel-project",
+				GCLOUD_PROJECT: "sentinel-gcloud-project",
 				GOOGLE_CLOUD_LOCATION: "us-central1",
+				CLOUDFLARE_API_KEY: "sentinel-cf-key",
+				META_API_KEY: "sentinel-meta-key",
+				ZAI_CODING_CN_API_KEY: "sentinel-zai-cn-key",
+				QWEN_TOKEN_PLAN_API_KEY: "sentinel-qwen-plan-key",
+				XIAOMI_API_KEY: "sentinel-xiaomi-key",
+				ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/sentinel-anthropic-id-token",
 				LLAMA_BASE_URL: "http://127.0.0.1:19999",
 				LLAMA_API_KEY: "sentinel-llama-key",
 				CARGO_HOME: path.join(sentinelHostHome, ".cargo"),
@@ -1102,7 +1149,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					import { findEnvKeys, getEnvApiKey } from ${JSON.stringify(ENV_API_KEYS_DIST)};
 					import { builtinModels } from ${JSON.stringify(AI_PROVIDERS_ALL_DIST)};
 					import { buildClaudeCodeEnvironment } from ${JSON.stringify(AI_CLAUDE_CODE_API_DIST)};
-					import { isAmbientAuthAllowed, resolveIsolatedMacOsKeychainPaths } from ${JSON.stringify(AI_ISOLATION_DIST)};
+					import { isAmbientAuthAllowed, PROVIDER_AUTH_ENV_VARS, resolveIsolatedMacOsKeychainPaths } from ${JSON.stringify(AI_ISOLATION_DIST)};
 					import { McpClient } from ${JSON.stringify(MCP_CLIENT_DIST)};
 					import { createDefaultTransport } from ${JSON.stringify(MCP_RUNTIME_DIST)};
 					import { findHuggingFaceToken } from ${JSON.stringify(LLAMA_HF_DIST)};
@@ -1172,6 +1219,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 						"AWS_SECRET_ACCESS_KEY",
 						"GOOGLE_APPLICATION_CREDENTIALS",
 						"GOOGLE_CLOUD_PROJECT",
+						"GCLOUD_PROJECT",
+						"CLOUDFLARE_API_KEY",
+						"META_API_KEY",
+						"ZAI_CODING_CN_API_KEY",
+						"QWEN_TOKEN_PLAN_API_KEY",
+						"XIAOMI_API_KEY",
+						"ANTHROPIC_IDENTITY_TOKEN_FILE",
+						...PROVIDER_AUTH_ENV_VARS,
 					]) {
 						assert.equal(shellEnv[secretKey], undefined, "getShellEnv leaked ambient secret " + secretKey);
 					}

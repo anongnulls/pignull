@@ -1,6 +1,6 @@
 import { accessSync, constants } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
-import { isAmbientAuthAllowed } from "@earendil-works/pi-ai/isolation";
+import { isAmbientAuthAllowed, PROVIDER_AUTH_ENV_VARS } from "@earendil-works/pi-ai/isolation";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
 
@@ -229,6 +229,7 @@ export function getPowerShellConfig(): ShellConfig {
 }
 
 const AMBIENT_SECRET_EXACT_KEYS = new Set([
+	...PROVIDER_AUTH_ENV_VARS.map((key) => key.toUpperCase()),
 	"ANTHROPIC_API_KEY",
 	"ANTHROPIC_AUTH_TOKEN",
 	"ANTHROPIC_OAUTH_TOKEN",
@@ -243,6 +244,7 @@ const AMBIENT_SECRET_EXACT_KEYS = new Set([
 	"GOOGLE_GENERATIVE_AI_API_KEY",
 	"GOOGLE_APPLICATION_CREDENTIALS",
 	"GOOGLE_CLOUD_PROJECT",
+	"GCLOUD_PROJECT",
 	"GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_API_KEY",
 	"CLOUDSDK_AUTH_ACCESS_TOKEN",
@@ -299,9 +301,10 @@ const AMBIENT_SECRET_EXACT_KEYS = new Set([
 	"LONGCAT_API_KEY",
 	"RADIANT_API_KEY",
 	"RADIUS_API_KEY",
+	"LLAMA_API_KEY",
 ]);
 
-const AMBIENT_SECRET_PREFIXES = ["AWS_", "AZURE_", "VERTEX_", "BEDROCK_"] as const;
+const AMBIENT_SECRET_PREFIXES = ["AWS_", "AZURE_", "VERTEX_", "BEDROCK_", "CLOUDFLARE_", "CLOUDSDK_"] as const;
 
 function isAmbientSecretEnvKey(key: string): boolean {
 	const upper = key.toUpperCase();

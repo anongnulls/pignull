@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { PROVIDER_AUTH_ENV_VARS } from "./env-api-keys.ts";
 import {
 	type EnsureIsolatedMacOsKeychainOptions,
 	ensureIsolatedMacOsKeychainSync,
@@ -32,6 +33,7 @@ export {
 	isAmbientAuthAllowedWithOverlay,
 	isTruthyEnvFlag,
 	PIGNULL_ALLOW_AMBIENT_AUTH_ENV,
+	PROVIDER_AUTH_ENV_VARS,
 	resetIsolatedMacOsKeychainCache,
 	resolveIsolatedMacOsKeychainPaths,
 };

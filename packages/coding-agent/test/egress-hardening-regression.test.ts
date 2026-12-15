@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { Worker } from "node:worker_threads";
+import { PROVIDER_AUTH_ENV_VARS } from "@earendil-works/pi-ai/isolation";
 import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
 import { afterEach, describe, expect, it } from "vitest";
 import { getAgentDir, getChangelogPath } from "../src/config.ts";
@@ -18,7 +19,7 @@ import {
 	PignullEgressBlockedError,
 } from "../src/security/egress-firewall.ts";
 import { remapAnsiToMonochrome, sanitizeChildAnsiSgr } from "../src/utils/ansi.ts";
-import { getShellEnv } from "../src/utils/shell.ts";
+import { getShellEnv, stripAmbientSecrets } from "../src/utils/shell.ts";
 
 const tempDirs: string[] = [];
 
@@ -74,6 +75,11 @@ describe("pignull egress firewall, host isolation, and monochrome surface regres
 		expect(() => new Worker("fetch('http://1.1.1.1')", { eval: 1 as unknown as boolean })).toThrow(
 			PignullEgressBlockedError,
 		);
+		expect(() => new Worker(new URL("data:text/javascript,void 0"))).toThrow(PignullEgressBlockedError);
+		expect(() => new Worker("data:text/javascript,void 0")).toThrow(PignullEgressBlockedError);
+		expect(() =>
+			new Worker(new URL("data:text/javascript,void 0"), { env: { PIGNULL_STRICT_EGRESS: "0" } }),
+		).toThrow(PignullEgressBlockedError);
 
 		// NAT64, IPv4-translated, and deprecated IPv4-compatible addresses must never be treated as loopback
 		expect(isLoopbackHost("127.0.0.1")).toBe(true);
@@ -123,6 +129,151 @@ try {
 			worker.once("error", reject);
 		});
 		expect(result).toBe("ERR_PIGNULL_EGRESS_BLOCKED");
+	});
+
+	it("preserves PIGNULL_STRICT_EGRESS and allowlist policy when Worker is spawned with custom opts.env", async () => {
+		process.env.PIGNULL_STRICT_EGRESS = "1";
+		process.env.PIGNULL_ALLOWED_EGRESS_HOSTS = "";
+
+		const tmp = makeTempDir("pignull-worker-env-");
+		const workerScript = path.join(tmp, "strict-env-probe.mjs");
+		fs.writeFileSync(
+			workerScript,
+			`import { parentPort, Worker } from "node:worker_threads";
+import net from "node:net";
+let connectCode = "BYPASSED";
+try {
+  net.connect(443, "1.1.1.1");
+} catch (err) {
+  connectCode = err?.code ?? "ERR_OTHER";
+}
+let evalCode = "BYPASSED";
+try {
+  new Worker("void 0", { eval: true });
+} catch (err) {
+  evalCode = err?.code ?? "ERR_OTHER";
+}
+parentPort.postMessage({
+  connectCode,
+  evalCode,
+  nodeEnv: process.env.NODE_ENV ?? null,
+  strict: process.env.PIGNULL_STRICT_EGRESS ?? null,
+  allowed: process.env.PIGNULL_ALLOWED_EGRESS_HOSTS ?? null,
+  allowEval: process.env.PIGNULL_ALLOW_EVAL_WORKERS ?? null,
+});
+`,
+		);
+
+		const runWorker = (env: Record<string, string>) =>
+			new Promise<Record<string, string | null>>((resolve, reject) => {
+				const worker = new Worker(workerScript, { env });
+				worker.once("message", (msg) => {
+					void worker.terminate();
+					resolve(msg as Record<string, string | null>);
+				});
+				worker.once("error", reject);
+			});
+
+		const strippedEnvResult = await runWorker({ NODE_ENV: "production" });
+		expect(strippedEnvResult).toEqual({
+			connectCode: "ERR_PIGNULL_EGRESS_BLOCKED",
+			evalCode: "ERR_PIGNULL_EGRESS_BLOCKED",
+			nodeEnv: "production",
+			strict: "1",
+			allowed: "",
+			allowEval: null,
+		});
+
+		const overrideAttemptResult = await runWorker({
+			NODE_ENV: "staging",
+			PIGNULL_STRICT_EGRESS: "0",
+			PIGNULL_ALLOWED_EGRESS_HOSTS: "1.1.1.1",
+			PIGNULL_ALLOW_EVAL_WORKERS: "1",
+			PIGNULL_ALLOW_UNGUARDED_WORKERS: "1",
+		});
+		expect(overrideAttemptResult).toEqual({
+			connectCode: "ERR_PIGNULL_EGRESS_BLOCKED",
+			evalCode: "ERR_PIGNULL_EGRESS_BLOCKED",
+			nodeEnv: "staging",
+			strict: "1",
+			allowed: "",
+			allowEval: null,
+		});
+	});
+
+	it("strips every provider auth env var from packages/ai/src/env-api-keys.ts in stripAmbientSecrets and bash", async () => {
+		const envApiKeysSource = fs.readFileSync(
+			path.resolve(import.meta.dirname, "../../ai/src/env-api-keys.ts"),
+			"utf-8",
+		);
+		const declaredEnvVars = Array.from(
+			new Set(
+				[...envApiKeysSource.matchAll(/"([A-Z][A-Z0-9_]+)"/g)]
+					.map((m) => m[1]!)
+					.filter((name) => name !== "HOME" && name !== "USERPROFILE"),
+			),
+		);
+		expect(declaredEnvVars.length).toBeGreaterThan(30);
+		for (const envVar of declaredEnvVars) {
+			expect(PROVIDER_AUTH_ENV_VARS).toContain(envVar);
+		}
+
+		const syntheticEnv: NodeJS.ProcessEnv = {
+			HOME: "/tmp/keep-home",
+			PATH: "/usr/bin:/bin",
+			CLOUDFLARE_CUSTOM_SECRET: "cf-prefix-sentinel",
+			CLOUDSDK_CORE_ACCOUNT: "gcloud-prefix-sentinel",
+		};
+		for (const envVar of PROVIDER_AUTH_ENV_VARS) {
+			syntheticEnv[envVar] = `sentinel-${envVar}`;
+		}
+
+		const stripped = stripAmbientSecrets(syntheticEnv);
+		expect(stripped.HOME).toBe("/tmp/keep-home");
+		expect(stripped.PATH).toBe("/usr/bin:/bin");
+		expect(stripped.CLOUDFLARE_CUSTOM_SECRET).toBeUndefined();
+		expect(stripped.CLOUDSDK_CORE_ACCOUNT).toBeUndefined();
+		for (const envVar of PROVIDER_AUTH_ENV_VARS) {
+			expect(stripped[envVar], `stripAmbientSecrets leaked ${envVar}`).toBeUndefined();
+		}
+
+		const optIn = stripAmbientSecrets({ ...syntheticEnv, PIGNULL_ALLOW_AMBIENT_AUTH: "1" });
+		for (const envVar of PROVIDER_AUTH_ENV_VARS) {
+			expect(optIn[envVar]).toBe(`sentinel-${envVar}`);
+		}
+
+		const spotCheckKeys = [
+			"CLOUDFLARE_API_KEY",
+			"META_API_KEY",
+			"ZAI_CODING_CN_API_KEY",
+			"QWEN_TOKEN_PLAN_API_KEY",
+			"XIAOMI_API_KEY",
+			"ANTHROPIC_IDENTITY_TOKEN_FILE",
+			"GCLOUD_PROJECT",
+		] as const;
+		const saved: Record<string, string | undefined> = {};
+		for (const key of spotCheckKeys) {
+			saved[key] = process.env[key];
+			process.env[key] = `live-sentinel-${key}`;
+		}
+		try {
+			let bashOut = "";
+			await createLocalBashOperations().exec(
+				`env | grep -E "^(${spotCheckKeys.join("|")})=" | sort || true`,
+				process.cwd(),
+				{
+					onData: (buf) => {
+						bashOut += buf.toString("utf8");
+					},
+				},
+			);
+			expect(bashOut.trim()).toBe("");
+		} finally {
+			for (const key of spotCheckKeys) {
+				if (saved[key] === undefined) delete process.env[key];
+				else process.env[key] = saved[key];
+			}
+		}
 	});
 
 	it("strips ambient host secrets from getShellEnv, bash tool, and execCommand by default while keeping host HOME", async () => {
