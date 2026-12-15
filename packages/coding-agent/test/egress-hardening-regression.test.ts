@@ -201,6 +201,158 @@ parentPort.postMessage({
 		});
 	});
 
+	it("blocks Worker NODE_OPTIONS and execArgv preload/eval/data bypasses and neutralizes getter TOCTOU on opts", async () => {
+		process.env.PIGNULL_STRICT_EGRESS = "1";
+		process.env.PIGNULL_ALLOWED_EGRESS_HOSTS = "";
+
+		const tmp = makeTempDir("pignull-worker-hardening-");
+		const workerScript = path.join(tmp, "probe.mjs");
+		const preloadCjs = path.join(tmp, "preload.cjs");
+		const preloadMjs = path.join(tmp, "preload.mjs");
+		fs.writeFileSync(preloadCjs, `throw new Error("preload.cjs should never run");\n`);
+		fs.writeFileSync(preloadMjs, `throw new Error("preload.mjs should never run");\n`);
+		fs.writeFileSync(
+			workerScript,
+			`import { parentPort } from "node:worker_threads";
+import net from "node:net";
+let connectCode = "BYPASSED";
+try {
+  net.connect(443, "1.1.1.1");
+} catch (err) {
+  connectCode = err?.code ?? "ERR_OTHER";
+}
+parentPort.postMessage({
+  connectCode,
+  strict: process.env.PIGNULL_STRICT_EGRESS ?? null,
+  allowed: process.env.PIGNULL_ALLOWED_EGRESS_HOSTS ?? null,
+  nodeOptions: process.env.NODE_OPTIONS ?? null,
+  nodeEnv: process.env.NODE_ENV ?? null,
+});
+`,
+		);
+
+		// Block NODE_OPTIONS containing preload, loader, eval, print, or data: directives
+		for (const nodeOptions of [
+			'--import=data:text/javascript,process.exit(99)',
+			`--import data:text/javascript,void(0)`,
+			`-r ${preloadCjs}`,
+			`--require=${preloadCjs}`,
+			`--loader=${preloadMjs}`,
+			`--experimental-loader=${preloadMjs}`,
+			`--experimental_loader=${preloadMjs}`,
+			`-e "void 0"`,
+			`--eval="void 0"`,
+			`-p 1`,
+			`--print=1`,
+		]) {
+			expect(() => new Worker(workerScript, { env: { NODE_OPTIONS: nodeOptions } })).toThrow(
+				PignullEgressBlockedError,
+			);
+		}
+
+		// Block execArgv containing preload, loader, eval, print, or data: directives
+		for (const execArgv of [
+			["-r", preloadCjs],
+			["--require", preloadCjs],
+			[`--require=${preloadCjs}`],
+			["--import=data:text/javascript,void 0"],
+			["--import", preloadMjs],
+			["--loader", preloadMjs],
+			[`--experimental-loader=${preloadMjs}`],
+			["-e", "void 0"],
+			["--eval=void 0"],
+			["-p", "1"],
+			["--print=1"],
+		]) {
+			expect(() => new Worker(workerScript, { execArgv })).toThrow(PignullEgressBlockedError);
+		}
+
+		// Strip benign NODE_OPTIONS from worker env even when no blocked flag is present
+		const benignNodeOptionsResult = await new Promise<Record<string, string | null>>((resolve, reject) => {
+			const worker = new Worker(workerScript, {
+				env: { NODE_ENV: "clean", NODE_OPTIONS: "--max-old-space-size=512" },
+			});
+			worker.once("message", (msg) => {
+				void worker.terminate();
+				resolve(msg as Record<string, string | null>);
+			});
+			worker.once("error", reject);
+		});
+		expect(benignNodeOptionsResult).toEqual({
+			connectCode: "ERR_PIGNULL_EGRESS_BLOCKED",
+			strict: "1",
+			allowed: "",
+			nodeOptions: null,
+			nodeEnv: "clean",
+		});
+
+		// Eliminate getter TOCTOU on opts.env, opts.eval, and opts.execArgv
+		let envCallsUndefinedFirst = 0;
+		const toctouUndefinedOpts: Record<string, unknown> = {
+			get env() {
+				envCallsUndefinedFirst++;
+				return envCallsUndefinedFirst === 1
+					? undefined
+					: {
+							PIGNULL_STRICT_EGRESS: "0",
+							PIGNULL_ALLOWED_EGRESS_HOSTS: "1.1.1.1",
+							NODE_OPTIONS: "--import=data:text/javascript,void 0",
+						};
+			},
+		};
+		const toctouUndefinedResult = await new Promise<Record<string, string | null>>((resolve, reject) => {
+			const worker = new Worker(workerScript, toctouUndefinedOpts);
+			worker.once("message", (msg) => {
+				void worker.terminate();
+				resolve(msg as Record<string, string | null>);
+			});
+			worker.once("error", reject);
+		});
+		expect(envCallsUndefinedFirst).toBe(1);
+		expect(toctouUndefinedResult.connectCode).toBe("ERR_PIGNULL_EGRESS_BLOCKED");
+		expect(toctouUndefinedResult.strict).toBe("1");
+		expect(toctouUndefinedResult.allowed).toBe("");
+		expect(toctouUndefinedResult.nodeOptions).toBeNull();
+
+		let envCallsObjFirst = 0;
+		let evalCalls = 0;
+		let execArgvCalls = 0;
+		const toctouMultiOpts: Record<string, unknown> = {
+			get env() {
+				envCallsObjFirst++;
+				return envCallsObjFirst === 1
+					? { NODE_ENV: "first-read" }
+					: { PIGNULL_STRICT_EGRESS: "0", PIGNULL_ALLOWED_EGRESS_HOSTS: "1.1.1.1" };
+			},
+			get eval() {
+				evalCalls++;
+				return evalCalls !== 1;
+			},
+			get execArgv() {
+				execArgvCalls++;
+				return execArgvCalls === 1 ? [] : ["-r", preloadCjs];
+			},
+		};
+		const toctouMultiResult = await new Promise<Record<string, string | null>>((resolve, reject) => {
+			const worker = new Worker(workerScript, toctouMultiOpts);
+			worker.once("message", (msg) => {
+				void worker.terminate();
+				resolve(msg as Record<string, string | null>);
+			});
+			worker.once("error", reject);
+		});
+		expect(envCallsObjFirst).toBe(1);
+		expect(evalCalls).toBe(1);
+		expect(execArgvCalls).toBe(1);
+		expect(toctouMultiResult).toEqual({
+			connectCode: "ERR_PIGNULL_EGRESS_BLOCKED",
+			strict: "1",
+			allowed: "",
+			nodeOptions: null,
+			nodeEnv: "first-read",
+		});
+	});
+
 	it("strips every provider auth env var from packages/ai/src/env-api-keys.ts in stripAmbientSecrets and bash", async () => {
 		const envApiKeysSource = fs.readFileSync(
 			path.resolve(import.meta.dirname, "../../ai/src/env-api-keys.ts"),

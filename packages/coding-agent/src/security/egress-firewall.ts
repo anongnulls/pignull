@@ -482,8 +482,139 @@ function isDataUrlWorkerTarget(filename: unknown): boolean {
 	return false;
 }
 
-const WORKER_PRIVILEGE_ENV_KEYS = ["PIGNULL_ALLOW_EVAL_WORKERS", "PIGNULL_ALLOW_UNGUARDED_WORKERS"] as const;
-const WORKER_STRICT_EGRESS_ENV_KEYS = ["PIGNULL_STRICT_EGRESS", "PIGNULL_ALLOWED_EGRESS_HOSTS"] as const;
+const WORKER_POLICY_ENV_KEYS = [
+	"PIGNULL_STRICT_EGRESS",
+	"PIGNULL_ALLOWED_EGRESS_HOSTS",
+	"PIGNULL_ALLOW_EVAL_WORKERS",
+	"PIGNULL_ALLOW_UNGUARDED_WORKERS",
+] as const;
+
+const BLOCKED_WORKER_LONG_FLAGS = new Set([
+	"--require",
+	"--import",
+	"--loader",
+	"--experimental-loader",
+	"--eval",
+	"--print",
+]);
+
+function splitNodeOptions(raw: string): string[] {
+	const tokens: string[] = [];
+	let current = "";
+	let inToken = false;
+	let inQuotes = false;
+	for (let i = 0; i < raw.length; i++) {
+		const ch = raw[i]!;
+		if (ch === "\\" && inQuotes && i + 1 < raw.length) {
+			current += raw[++i]!;
+			inToken = true;
+			continue;
+		}
+		if (ch === '"') {
+			inQuotes = !inQuotes;
+			inToken = true;
+			continue;
+		}
+		if (!inQuotes && /\s/.test(ch)) {
+			if (inToken) {
+				tokens.push(current);
+				current = "";
+				inToken = false;
+			}
+			continue;
+		}
+		current += ch;
+		inToken = true;
+	}
+	if (inToken) {
+		tokens.push(current);
+	}
+	return tokens;
+}
+
+function isBlockedWorkerNodeArg(arg: string, allowedImportFlag?: string): boolean {
+	if (allowedImportFlag && arg === allowedImportFlag) {
+		return false;
+	}
+	if (/data:/i.test(arg)) {
+		return true;
+	}
+	const eqIdx = arg.indexOf("=");
+	const rawFlag = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
+	if (rawFlag.startsWith("--")) {
+		const normalized = rawFlag.replace(/_/g, "-").toLowerCase();
+		return BLOCKED_WORKER_LONG_FLAGS.has(normalized);
+	}
+	if (rawFlag.startsWith("-") && rawFlag.length >= 2) {
+		return /^-[chivp]*[rep]/.test(rawFlag);
+	}
+	return false;
+}
+
+function findBlockedWorkerFlag(args: readonly unknown[], preloadUrl?: string): string | undefined {
+	const allowedImportFlag = preloadUrl ? `--import=${preloadUrl}` : undefined;
+	for (let i = 0; i < args.length; i++) {
+		const raw = args[i];
+		if (typeof raw !== "string") continue;
+		if (raw === "--") break;
+		if (preloadUrl && raw === "--import" && args[i + 1] === preloadUrl) {
+			i++;
+			continue;
+		}
+		if (isBlockedWorkerNodeArg(raw, allowedImportFlag)) {
+			return raw;
+		}
+	}
+	return undefined;
+}
+
+function stripBlockedInheritedExecArgv(args: readonly string[], preloadUrl: string): string[] {
+	const allowedImportFlag = `--import=${preloadUrl}`;
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") {
+			out.push(...args.slice(i));
+			break;
+		}
+		if (arg === allowedImportFlag) {
+			out.push(arg);
+			continue;
+		}
+		if (arg === "--import" && args[i + 1] === preloadUrl) {
+			out.push(arg, args[i + 1]!);
+			i++;
+			continue;
+		}
+		if (isBlockedWorkerNodeArg(arg, allowedImportFlag)) {
+			if (!arg.includes("=")) {
+				const isLongWithSeparateArg =
+					arg.startsWith("--") && BLOCKED_WORKER_LONG_FLAGS.has(arg.replace(/_/g, "-").toLowerCase());
+				const isShortWithSeparateArg = !arg.startsWith("--") && /^-[chivp]*[rep]$/.test(arg);
+				if ((isLongWithSeparateArg || isShortWithSeparateArg) && i + 1 < args.length) {
+					i++;
+				}
+			}
+			continue;
+		}
+		out.push(arg);
+	}
+	return out;
+}
+
+function assertWorkerNodeOptionsAllowed(rawNodeOptions: unknown): void {
+	if (rawNodeOptions === undefined || rawNodeOptions === null) return;
+	const tokens = splitNodeOptions(String(rawNodeOptions));
+	for (const token of tokens) {
+		if (isBlockedWorkerNodeArg(token)) {
+			throw new PignullEgressBlockedError(
+				"worker_threads.Worker",
+				"<worker>",
+				`blocked NODE_OPTIONS flag "${token}" in worker environment`,
+			);
+		}
+	}
+}
 
 function syncParentEnvKey(target: NodeJS.Dict<string>, key: string): void {
 	for (const existingKey of Object.keys(target)) {
@@ -496,20 +627,34 @@ function syncParentEnvKey(target: NodeJS.Dict<string>, key: string): void {
 	}
 }
 
-function enforceWorkerEnvPolicy(rawEnv: workerThreads.WorkerOptions["env"]): workerThreads.WorkerOptions["env"] {
-	if (rawEnv === undefined || rawEnv === workerThreads.SHARE_ENV || typeof rawEnv !== "object" || rawEnv === null) {
+function enforceWorkerEnvPolicy(
+	rawEnv: workerThreads.WorkerOptions["env"],
+	allowUnguardedWorkers: boolean,
+): workerThreads.WorkerOptions["env"] {
+	if (rawEnv === workerThreads.SHARE_ENV) {
+		if (!allowUnguardedWorkers) {
+			for (const key of Object.keys(process.env)) {
+				if (key.toUpperCase() === "NODE_OPTIONS") {
+					assertWorkerNodeOptionsAllowed(process.env[key]);
+				}
+			}
+		}
 		return rawEnv;
 	}
-	const patchedEnv: NodeJS.Dict<string> = { ...rawEnv };
-	for (const key of WORKER_PRIVILEGE_ENV_KEYS) {
-		syncParentEnvKey(patchedEnv, key);
+	if (rawEnv !== undefined && (typeof rawEnv !== "object" || rawEnv === null)) {
+		return rawEnv;
 	}
-	if (isStrictEgressEnabled()) {
-		for (const key of WORKER_STRICT_EGRESS_ENV_KEYS) {
-			syncParentEnvKey(patchedEnv, key);
+	const patchedEnv: NodeJS.Dict<string> = rawEnv === undefined ? { ...process.env } : { ...rawEnv };
+	if (!allowUnguardedWorkers) {
+		for (const key of Object.keys(patchedEnv)) {
+			if (key.toUpperCase() === "NODE_OPTIONS") {
+				assertWorkerNodeOptionsAllowed(patchedEnv[key]);
+				delete patchedEnv[key];
+			}
 		}
-	} else if (process.env.PIGNULL_ALLOWED_EGRESS_HOSTS !== undefined) {
-		syncParentEnvKey(patchedEnv, "PIGNULL_ALLOWED_EGRESS_HOSTS");
+	}
+	for (const key of WORKER_POLICY_ENV_KEYS) {
+		syncParentEnvKey(patchedEnv, key);
 	}
 	return patchedEnv;
 }
@@ -778,8 +923,17 @@ export function installEgressFirewall(): void {
 		construct(target, argArray, newTarget) {
 			const rawFilename = argArray[0];
 			const filename = rawFilename instanceof URL ? new URL(rawFilename.href) : rawFilename;
-			const opts = (argArray[1] && typeof argArray[1] === "object" ? argArray[1] : {}) as workerThreads.WorkerOptions;
-			const isEval = Boolean(opts.eval);
+			const rawOpts =
+				argArray[1] && typeof argArray[1] === "object" ? (argArray[1] as workerThreads.WorkerOptions) : undefined;
+			// Snapshot caller options ONCE onto a plain object to prevent getter TOCTOU (e.g. { get env() { ... } }).
+			const clonedOpts: workerThreads.WorkerOptions = rawOpts ? { ...rawOpts } : {};
+			const hasOwnEval = Object.hasOwn(clonedOpts, "eval");
+			const rawEval = clonedOpts.eval;
+			const rawEnv = clonedOpts.env;
+			const rawExecArgv = clonedOpts.execArgv;
+			const isEval = Boolean(rawEval);
+			const allowUnguardedWorkers = process.env.PIGNULL_ALLOW_UNGUARDED_WORKERS === "1";
+
 			if (isEval && process.env.PIGNULL_ALLOW_EVAL_WORKERS !== "1") {
 				throw new PignullEgressBlockedError(
 					"worker_threads.Worker",
@@ -787,15 +941,16 @@ export function installEgressFirewall(): void {
 					"eval workers are blocked by pignull egress firewall",
 				);
 			}
-			const codemode = packagedCodemodeWorker(filename, opts);
+			const codemode = packagedCodemodeWorker(filename, clonedOpts);
 			if (codemode) {
 				const preload = new URL("./codemode-preload.js", import.meta.url);
 				if (!fs.existsSync(preload)) {
 					throw new PignullEgressBlockedError("worker_threads.Worker", "<codemode>", "worker preload missing");
 				}
+				const codemodeEnv = enforceWorkerEnvPolicy(undefined, allowUnguardedWorkers);
 				return Reflect.construct(
 					target,
-					[codemode, { workerData: opts.workerData, execArgv: [`--import=${preload.href}`] }],
+					[codemode, { workerData: clonedOpts.workerData, env: codemodeEnv, execArgv: [`--import=${preload.href}`] }],
 					newTarget,
 				);
 			}
@@ -806,39 +961,60 @@ export function installEgressFirewall(): void {
 					"data: URL workers are blocked by pignull egress firewall",
 				);
 			}
-			const rawEnv = opts.env;
-			const enforcedEnv = enforceWorkerEnvPolicy(rawEnv);
+			const enforcedEnv = enforceWorkerEnvPolicy(rawEnv, allowUnguardedWorkers);
 			const preloadUrl = resolveFirewallPreloadUrl();
 			if (!preloadUrl) {
-				if (process.env.PIGNULL_ALLOW_UNGUARDED_WORKERS !== "1") {
+				if (!allowUnguardedWorkers) {
 					throw new PignullEgressBlockedError(
 						"worker_threads.Worker",
 						"<worker>",
 						"cannot inject egress firewall preload into worker thread",
 					);
 				}
-				const unguardedOpts: workerThreads.WorkerOptions = { ...opts };
-				if (Object.hasOwn(opts, "eval")) {
+				const unguardedOpts: workerThreads.WorkerOptions = { ...clonedOpts, env: enforcedEnv };
+				if (hasOwnEval) {
 					unguardedOpts.eval = isEval;
 				}
-				if (rawEnv !== undefined) {
-					unguardedOpts.env = enforcedEnv;
+				if (rawExecArgv !== undefined) {
+					unguardedOpts.execArgv = Array.isArray(rawExecArgv) ? Array.from(rawExecArgv) : rawExecArgv;
 				}
 				return Reflect.construct(target, [filename, unguardedOpts], newTarget);
 			}
-			const existingExecArgv = Array.isArray(opts.execArgv) ? [...opts.execArgv] : [...process.execArgv];
-			const importFlag = `--import=${preloadUrl}`;
-			const dashDashIdx = existingExecArgv.indexOf("--");
-			const effectiveExecArgv = dashDashIdx === -1 ? existingExecArgv : existingExecArgv.slice(0, dashDashIdx);
-			if (!effectiveExecArgv.includes(importFlag)) {
-				existingExecArgv.unshift(importFlag);
+			const existingExecArgv = Array.isArray(rawExecArgv)
+				? Array.from(rawExecArgv)
+				: rawExecArgv === undefined
+					? allowUnguardedWorkers
+						? [...process.execArgv]
+						: stripBlockedInheritedExecArgv(process.execArgv, preloadUrl)
+					: rawExecArgv;
+			if (!allowUnguardedWorkers && Array.isArray(rawExecArgv) && Array.isArray(existingExecArgv)) {
+				const blockedFlag = findBlockedWorkerFlag(existingExecArgv, preloadUrl);
+				if (blockedFlag) {
+					throw new PignullEgressBlockedError(
+						"worker_threads.Worker",
+						"<worker>",
+						`blocked execArgv flag "${blockedFlag}" in worker options`,
+					);
+				}
 			}
-			const patchedOpts: workerThreads.WorkerOptions = { ...opts, execArgv: existingExecArgv };
-			if (Object.hasOwn(opts, "eval")) {
+			if (Array.isArray(existingExecArgv)) {
+				const importFlag = `--import=${preloadUrl}`;
+				const dashDashIdx = existingExecArgv.indexOf("--");
+				const effectiveExecArgv = dashDashIdx === -1 ? existingExecArgv : existingExecArgv.slice(0, dashDashIdx);
+				const hasTrustedImport =
+					effectiveExecArgv.includes(importFlag) ||
+					effectiveExecArgv.some((arg, idx) => arg === "--import" && effectiveExecArgv[idx + 1] === preloadUrl);
+				if (!hasTrustedImport) {
+					existingExecArgv.unshift(importFlag);
+				}
+			}
+			const patchedOpts: workerThreads.WorkerOptions = {
+				...clonedOpts,
+				env: enforcedEnv,
+				execArgv: existingExecArgv,
+			};
+			if (hasOwnEval) {
 				patchedOpts.eval = isEval;
-			}
-			if (rawEnv !== undefined) {
-				patchedOpts.env = enforcedEnv;
 			}
 			const patchedArgs = [filename, patchedOpts];
 			return Reflect.construct(target, patchedArgs, newTarget);
