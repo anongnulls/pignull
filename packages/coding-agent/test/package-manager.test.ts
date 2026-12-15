@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultPackageManager, type ProgressEvent, type ResolvedResource } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { hasTrustRequiringProjectResources } from "../src/core/trust-manager.ts";
 
 function normalizeForMatch(value: string): string {
 	return value.replace(/\\/g, "/");
@@ -424,6 +425,33 @@ Content`,
 	});
 
 	describe(".agents/skills auto-discovery", () => {
+		it("keeps the user skill collection opt-in when HOME or a project skill root is an alias", async () => {
+			const home = join(tempDir, "home");
+			const alias = join(tempDir, "home-alias");
+			const collection = join(home, ".agents", "skills");
+			const project = join(tempDir, "project");
+			mkdirSync(join(collection, "external"), { recursive: true });
+			writeFileSync(join(collection, "external", "SKILL.md"), "---\nname: external\ndescription: user\n---\n");
+			const linkType = process.platform === "win32" ? "junction" : "dir";
+			symlinkSync(home, alias, linkType);
+			mkdirSync(join(project, ".agents"), { recursive: true });
+			symlinkSync(collection, join(project, ".agents", "skills"), linkType);
+			vi.stubEnv("HOME", alias);
+			vi.stubEnv("PIGNULL_ALLOW_EXTERNAL_SKILLS", undefined);
+
+			// A home without protected project resources is automatically trusted on startup.
+			expect(hasTrustRequiringProjectResources(home)).toBe(false);
+			const resolve = (cwd: string) => new DefaultPackageManager({ cwd, agentDir, settingsManager }).resolve();
+			expect((await resolve(home)).skills).toEqual([]);
+			expect((await resolve(project)).skills).toEqual([]);
+			vi.stubEnv("PIGNULL_ALLOW_EXTERNAL_SKILLS", "1");
+			for (const cwd of [home, project]) {
+				const result = await resolve(cwd);
+				expect(result.skills).toHaveLength(1);
+				expect(result.skills[0]?.metadata.scope).toBe("user");
+			}
+		});
+
 		it("should scan .agents/skills from cwd up to git repo root", async () => {
 			const repoRoot = join(tempDir, "repo");
 			const nestedCwd = join(repoRoot, "packages", "feature");

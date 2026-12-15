@@ -535,6 +535,22 @@ function findGitRepoRoot(startDir: string): string | null {
 	}
 }
 
+// A trusted project may be HOME itself, reached through another spelling.
+// Compare directory identities before reading any skill entries. Keep the
+// user collection on its separate opt-in path even when a project links it.
+function isProjectSkillDirectory(dir: string, userDir: string): boolean {
+	if (pathsEqual(dir, userDir)) return false;
+	try {
+		const candidate = statSync(dir, { bigint: true, throwIfNoEntry: false });
+		if (!candidate?.isDirectory()) return false;
+		const user = statSync(userDir, { bigint: true, throwIfNoEntry: false });
+		return !user || candidate.dev !== user.dev || candidate.ino !== user.ino;
+	} catch {
+		// If we cannot distinguish the two directories, skip automatic discovery.
+		return false;
+	}
+}
+
 function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 	const skillDirs: string[] = [];
 	const resolvedStartDir = resolve(startDir);
@@ -2689,7 +2705,7 @@ export class DefaultPackageManager implements PackageManager {
 		const userAgentsSkillsDir = join(getHomeDir(), ".agents", "skills");
 		const projectTrusted = this.settingsManager.isProjectTrusted();
 		const projectAgentsSkillDirs = projectTrusted
-			? collectAncestorAgentsSkillDirs(this.cwd).filter((dir) => !pathsEqual(dir, userAgentsSkillsDir))
+			? collectAncestorAgentsSkillDirs(this.cwd).filter((dir) => isProjectSkillDirectory(dir, userAgentsSkillsDir))
 			: [];
 
 		const addResources = (
