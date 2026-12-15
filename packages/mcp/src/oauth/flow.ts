@@ -54,6 +54,7 @@ export interface OAuthClientMetadataDocument {
 
 export interface OAuthClientProvider {
 	readonly redirectUrl: string | URL;
+	readonly approvedRegistrationEndpoint?: URL;
 	readonly clientMetadata: OAuthClientMetadata;
 	/**
 	 * Client ID Metadata Document to identify as instead of registering dynamically, or `undefined` to
@@ -81,7 +82,10 @@ export interface OAuthFlowOptions {
 	/** `iss` parameter of the authorization response that delivered `authorizationCode` (RFC 9207). */
 	iss?: string;
 	scope?: string;
+	/** Resource metadata advertised in the challenge. */
 	resourceMetadataUrl?: URL;
+	/** Explicit operator selection takes precedence over a challenge and bypasses cached discovery. */
+	protectedResourceMetadataUrl?: URL;
 	/**
 	 * Authorization server metadata document to use instead of discovery, for servers that advertise a
 	 * wrong authorization server or none. It is trusted as configured. Must use https, except on loopback.
@@ -355,7 +359,8 @@ async function runFlow(
 ): Promise<OAuthFlowResult> {
 	const metadataUrl = options.authorizationServerMetadataUrl && secureEndpoint(options.authorizationServerMetadataUrl);
 	// With a configured metadata URL, discovery is not cached, so changing the URL applies at once.
-	const cached = metadataUrl ? undefined : await provider.discoveryState?.();
+	const configured = metadataUrl || options.protectedResourceMetadataUrl;
+	const cached = configured ? undefined : await provider.discoveryState?.();
 	const discovered = cached?.authorizationServerUrl
 		? {
 				authorizationServerUrl: cached.authorizationServerUrl,
@@ -370,20 +375,20 @@ async function runFlow(
 				resourceMetadata: cached.resourceMetadata,
 			}
 		: await discoverOAuthServerInfo(options.serverUrl, {
-				resourceMetadataUrl: options.resourceMetadataUrl,
+				resourceMetadataUrl: options.protectedResourceMetadataUrl ?? options.resourceMetadataUrl,
 				authorizationServerMetadataUrl: metadataUrl,
 				fetch: options.fetch,
 				skipIssuerValidation: options.skipIssuerValidation,
 				signal: options.signal,
 			});
-	if (!metadataUrl) {
+	const resource = selectResource(options.serverUrl, discovered.resourceMetadata);
+	if (!configured) {
 		await provider.saveDiscoveryState?.({
 			...discovered,
 			...(options.resourceMetadataUrl ? { resourceMetadataUrl: options.resourceMetadataUrl.href } : {}),
 		});
 	}
 	const metadata = discovered.authorizationServerMetadata;
-	const resource = selectResource(options.serverUrl, discovered.resourceMetadata);
 	// `||`, not `??`: an empty scope (for example from `scopes_supported: []`) falls through to the next source.
 	const scope =
 		options.scope || discovered.resourceMetadata?.scopes_supported?.join(" ") || provider.clientMetadata.scope;
@@ -415,7 +420,7 @@ async function runFlow(
 		if (!provider.saveClientInformation) throw new Error("OAuth client information cannot be persisted");
 		client = await registerClient(discovered.authorizationServerUrl, {
 			serverUrl: options.serverUrl,
-			approvedRegistrationEndpoint: options.approvedRegistrationEndpoint,
+			approvedRegistrationEndpoint: options.approvedRegistrationEndpoint ?? provider.approvedRegistrationEndpoint,
 			metadata,
 			clientMetadata: provider.clientMetadata,
 			scope,
@@ -520,7 +525,10 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
  * one refresh, and a request whose token was already replaced is just retried: with rotating refresh
  * tokens, a second refresh with the old refresh token would fail and discard the new grant.
  */
-export function adaptOAuthProvider(provider: OAuthClientProvider): AuthProvider {
+export function adaptOAuthProvider(
+	provider: OAuthClientProvider,
+	options: Pick<OAuthFlowOptions, "approvedRegistrationEndpoint"> = {},
+): AuthProvider {
 	let inFlight: Promise<void> | undefined;
 	return {
 		token: async () => (await provider.tokens())?.access_token,
@@ -535,6 +543,7 @@ export function adaptOAuthProvider(provider: OAuthClientProvider): AuthProvider 
 				.then((granted) =>
 					authorizeMcp(provider, {
 						serverUrl: context.serverUrl,
+						approvedRegistrationEndpoint: options.approvedRegistrationEndpoint,
 						resourceMetadataUrl: challenge.resourceMetadataUrl,
 						scope: insufficientScope ? stepUpScope(granted?.scope, challenge.scope) : challenge.scope,
 						fetch: context.fetch,

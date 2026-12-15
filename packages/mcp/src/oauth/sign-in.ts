@@ -216,6 +216,7 @@ function flowOptions(options: McpSignInOptions): OAuthFlowOptions {
 		approvedRegistrationEndpoint: options.settings.approvedRegistrationEndpoint,
 		signal: options.signal,
 		resourceMetadataUrl: options.challenge?.resourceMetadataUrl,
+		protectedResourceMetadataUrl: options.settings.protectedResourceMetadataUrl,
 		authorizationServerMetadataUrl: options.settings.authServerMetadataUrl,
 	};
 }

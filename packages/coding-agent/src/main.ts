@@ -808,6 +808,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}) => {
 		const isInitialRuntime = sessionStartEvent === undefined;
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
+		let creatingServices = true;
 		const trustPath = canonicalizePath(resolvePath(cwd));
 		const projectTrusted = parsed.projectTrustOverride ?? projectTrustByCwd.get(trustPath);
 		const runtimeSettingsManager = SettingsManager.create(trustPath, agentDir, { projectTrusted });
@@ -838,7 +839,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 												settingsManager: startupSettingsManager,
 												hasUI: isInitialRuntime && trustPromptMode === "interactive",
 											}),
-										onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
+										onExtensionError: (message) => {
+											if (creatingServices) projectTrustDiagnostics.push({ type: "warning", message });
+											else if (reloadContext?.hasUI) reloadContext.ui.notify(message, "warning");
+											else writeDiagnosticsToStderr([{ type: "warning", message }]);
+										},
 									});
 									projectTrustByCwd.set(trustPath, trusted);
 									return trusted;
@@ -862,6 +867,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 				extensionFactories,
 			},
 		});
+		creatingServices = false;
 		const { settingsManager, modelRuntime, resourceLoader } = services;
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [
 			...projectTrustDiagnostics,

@@ -24,6 +24,8 @@ export interface McpOAuthStateStore {
 }
 
 export interface McpOAuthProviderOptions {
+	/** Explicit approval for this exact registration URL on a separate public origin. */
+	approvedRegistrationEndpoint?: URL;
 	serverUrl: string | URL;
 	redirectUrl: string | URL;
 	clientMetadata: Omit<OAuthClientMetadata, "redirect_uris"> & { redirect_uris?: string[] };
@@ -52,6 +54,7 @@ export class MemoryOAuthStateStore implements McpOAuthStateStore {
 /** Default stateful provider for one exact MCP server URL. Applications inject durable storage if needed. */
 export class McpOAuthProvider implements OAuthClientProvider {
 	readonly redirectUrl: string;
+	readonly approvedRegistrationEndpoint?: URL;
 	readonly clientMetadata: OAuthClientMetadata;
 	readonly clientMetadataDocument?: (
 		metadata: AuthorizationServerMetadata | undefined,
@@ -65,6 +68,8 @@ export class McpOAuthProvider implements OAuthClientProvider {
 	constructor(options: McpOAuthProviderOptions) {
 		this.serverUrl = String(new URL(options.serverUrl));
 		this.redirectUrl = String(options.redirectUrl);
+		this.approvedRegistrationEndpoint =
+			options.approvedRegistrationEndpoint && new URL(options.approvedRegistrationEndpoint);
 		this.clientMetadata = {
 			...options.clientMetadata,
 			redirect_uris: options.clientMetadata.redirect_uris ?? [this.redirectUrl],

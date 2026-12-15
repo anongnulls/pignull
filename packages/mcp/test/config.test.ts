@@ -79,6 +79,10 @@ describe("validateMcpServerConfig", () => {
 		]) {
 			expect(oauth({ approvedRegistrationEndpoint: url })).toContain("oauth.approvedRegistrationEndpoint");
 		}
+		expect(oauth({ protectedResourceMetadataUrl: "https://resource.example/metadata" })).toBe("");
+		expect(oauth({ protectedResourceMetadataUrl: "http://resource.example/metadata" })).toContain(
+			"oauth.protectedResourceMetadataUrl",
+		);
 		expect(oauth({ clientId: 1 })).toBe('server "s": oauth.clientId must be a string');
 		expect(oauth({ clientSecret: 1 })).toBe('server "s": oauth.clientSecret must be a string');
 		expect(oauth({ callbackPort: 70000 })).toBe('server "s": oauth.callbackPort must be a port number');

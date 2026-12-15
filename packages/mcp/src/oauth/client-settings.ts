@@ -46,6 +46,8 @@ export interface McpOAuthSettings {
 	 * that advertise a wrong authorization server or none. It is trusted as configured.
 	 */
 	authServerMetadataUrl?: URL;
+	/** Load this protected-resource document directly instead of the advertised URL or well-known path. */
+	protectedResourceMetadataUrl?: URL;
 	/** Approved exact registration URL when hosted outside the issuer origin. */
 	approvedRegistrationEndpoint?: URL;
 }

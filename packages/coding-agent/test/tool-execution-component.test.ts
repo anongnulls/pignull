@@ -552,6 +552,23 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).not.toContain("two\n\n");
 	});
 
+	test.each([
+		["\x1b[3", "1m"],
+		["\x1b]52;c;ZHVt", "bXk=\x07"],
+		["\x1b(", "B"],
+	])("refreshes the streaming write preview when a terminal sequence spans frames (%#)", (prefix, suffix) => {
+		const write = createWriteToolDefinition(process.cwd());
+		const preview = (content: string) =>
+			new ToolExecutionComponent("write", "id", { path: "file.ts", content }, {}, write, createFakeTui(), ".");
+		const start = "first\nx";
+		const component = preview(start + prefix);
+		component.render(120);
+		component.updateArgs({ path: "file.ts", content: `${start + prefix + suffix}z\nlast` });
+		const streamed = stripAnsi(component.render(120).join("\n"));
+		expect(streamed).toContain("xz");
+		expect(streamed).toEqual(stripAnsi(preview("first\nxz\nlast").render(120).join("\n")));
+	});
+
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.
 	test("renders streamed partial arguments once per frame, with the latest arguments", () => {
 		const write = createWriteToolDefinition(process.cwd());

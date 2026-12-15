@@ -260,6 +260,9 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			approvedRegistrationEndpoint: oauth.approvedRegistrationEndpoint
 				? new URL(oauth.approvedRegistrationEndpoint)
 				: undefined,
+			protectedResourceMetadataUrl: oauth.protectedResourceMetadataUrl
+				? new URL(oauth.protectedResourceMetadataUrl)
+				: undefined,
 			authServerMetadataUrl: oauth.authServerMetadataUrl ? new URL(oauth.authServerMetadataUrl) : undefined,
 		};
 	}

@@ -122,6 +122,7 @@ export async function refreshStoredTokens(
 	return authorizeMcp(createOAuthClientProvider(client, redirectUrl), {
 		serverUrl: client.serverUrl,
 		resourceMetadataUrl: options.challenge?.resourceMetadataUrl,
+		protectedResourceMetadataUrl: client.settings.protectedResourceMetadataUrl,
 		authorizationServerMetadataUrl: client.settings.authServerMetadataUrl,
 		fetch: options.fetch,
 		refreshOnly: true,

@@ -56,15 +56,83 @@ export default function() {}`,
 		const initial = join(root, "initial");
 		mkdirSync(initial);
 		symlinkSync(initial, alias, "dir");
+		mkdirSync(join(initial, ".pignull", "extensions"), { recursive: true });
+		writeFileSync(
+			join(initial, ".pignull", "extensions", "old.ts"),
+			'export default function(pi) { pi.registerCommand("old", { handler: async () => {} }); }',
+		);
+		writeFileSync(join(initial, ".pignull", "SYSTEM.md"), "old system");
 		const settingsManager = SettingsManager.create(alias, agentDir, { projectTrusted: true });
-		const loader = new DefaultResourceLoader({ cwd: alias, agentDir, settingsManager });
+		const { session } = await createAgentSession({
+			cwd: alias,
+			agentDir,
+			settingsManager,
+			sessionManager: SessionManager.inMemory(alias),
+		});
+		try {
+			const previous = session.extensionRunner;
+			expect(previous.getCommand("old")).toBeDefined();
+			expect(session.resourceLoader.getSystemPrompt()).toBe("old system");
+			addResources();
+			unlinkSync(alias);
+			symlinkSync(cwd, alias, "dir");
+			await expect(session.reload()).rejects.toThrow("Project directory changed");
+			expect(existsSync(record)).toBe(false);
+			expect(settingsManager.isProjectTrusted()).toBe(false);
+			expect(session.extensionRunner === previous).toBe(false);
+			expect(session.extensionRunner.createContext().model).toBe(session.model);
+			expect(session.extensionRunner.getCommand("old")).toBeUndefined();
+			expect(session.resourceLoader.getSystemPrompt()).toBeUndefined();
+			expect(session.resourceLoader.getExtensions().extensions).toEqual([]);
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("keeps a working untrusted runner when saving deferred approval fails", async () => {
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const resolve = vi.fn(async () => true).mockRejectedValueOnce(new Error("Cannot save decision"));
+		const loader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			projectTrust: { trustWhenEmpty: true, resolve },
+			extensionFactories: [
+				(pi) => {
+					pi.registerCommand("inspect", {
+						handler: async (_args, ctx) => {
+							void ctx.model;
+						},
+					});
+				},
+			],
+		});
 		await loader.reload();
-		addResources();
-		unlinkSync(alias);
-		symlinkSync(cwd, alias, "dir");
-		await expect(loader.reload()).rejects.toThrow("Project directory changed");
-		expect(existsSync(record)).toBe(false);
-		expect(settingsManager.isProjectTrusted()).toBe(false);
+		const { session } = await createAgentSession({
+			cwd,
+			agentDir,
+			settingsManager,
+			resourceLoader: loader,
+			sessionManager: SessionManager.inMemory(cwd),
+		});
+		try {
+			await session.bindExtensions({});
+			const previous = session.extensionRunner;
+			addResources();
+			await expect(session.reload()).rejects.toThrow("Cannot save decision");
+			expect(existsSync(record)).toBe(false);
+			expect(settingsManager.isProjectTrusted()).toBe(false);
+			expect(session.extensionRunner === previous).toBe(false);
+			expect(session.extensionRunner.createContext().model).toBe(session.model);
+			const command = session.extensionRunner.getCommand("inspect");
+			expect(command).toBeDefined();
+			await command!.handler("", session.extensionRunner.createCommandContext());
+			await session.reload();
+			expect(resolve).toHaveBeenCalledTimes(2);
+			expect(readFileSync(record, "utf8")).toBe("import\n");
+		} finally {
+			session.dispose();
+		}
 	});
 
 	for (const entry of ["loader", "services", "session"] as const) {

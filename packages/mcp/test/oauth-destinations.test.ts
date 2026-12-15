@@ -1,15 +1,20 @@
 import { createServer } from "node:http";
+import { TLSSocket } from "node:tls";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	adaptOAuthProvider,
 	authorizeMcp,
 	buildAuthorizationServerDiscoveryUrls,
 	discoverOAuthServerInfo,
+	McpOAuthAuthorizationRequiredError,
 	McpOAuthProvider,
 	MemoryOAuthStateStore,
 	refreshAuthorization,
 	registerClient,
+	startMcpSignIn,
 } from "../src/oauth/index.ts";
 import { oauthLookup } from "../src/oauth/request.ts";
+import { memoryStore } from "./authorization-server.ts";
 import { closeServers, listen } from "./helpers.ts";
 
 const lookup = vi.hoisted(() => vi.fn());
@@ -28,9 +33,10 @@ const metadata = {
 const publicAnswers = [{ address: "93.184.216.34", family: 4 }];
 const client = { ...clientMetadata, client_id: "client" };
 
-function flow() {
+function flow(approvedRegistrationEndpoint?: URL) {
 	const onRedirect = vi.fn();
 	const provider = new McpOAuthProvider({
+		approvedRegistrationEndpoint,
 		serverUrl,
 		redirectUrl: clientMetadata.redirect_uris[0],
 		clientMetadata,
@@ -118,6 +124,154 @@ describe("MCP OAuth destination policy", () => {
 			proxy.close();
 		}
 	});
+
+	it.each(["status", "socket"])(
+		"retries a failed proxy CONNECT (%s) before TLS, retaining issuer SNI",
+		async (failure) => {
+			const targets: string[] = [];
+			const names: string[] = [];
+			const proxy = createServer();
+			proxy.on("connect", (request, socket) => {
+				targets.push(request.url ?? "");
+				if (targets.length === 1) {
+					if (failure === "socket") socket.destroy();
+					else socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+					return;
+				}
+				socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+				const tls = new TLSSocket(socket, {
+					isServer: true,
+					SNICallback: (hostname, callback) => {
+						names.push(hostname);
+						callback(new Error("Stop after server name"));
+					},
+				});
+				tls.on("error", () => tls.destroy());
+			});
+			await new Promise<void>((ready) => proxy.listen(0, "127.0.0.1", ready));
+			try {
+				const address = proxy.address();
+				if (!address || typeof address === "string") throw new Error("Missing test proxy address");
+				vi.stubEnv("https_proxy", `http://127.0.0.1:${address.port}`);
+				vi.stubEnv("no_proxy", "");
+				lookup.mockResolvedValueOnce([
+					{ address: "2606:4700:4700::1111", family: 6 },
+					...publicAnswers,
+					{ address: "93.184.216.35", family: 4 },
+				]);
+				await expect(registerClient(issuer, { clientMetadata, metadata })).rejects.toThrow();
+				expect(targets).toEqual(["[2606:4700:4700::1111]:443", `${publicAnswers[0].address}:443`]);
+				expect(names).toEqual(["issuer.example"]);
+				expect(lookup).toHaveBeenCalledOnce();
+			} finally {
+				vi.unstubAllEnvs();
+				proxy.close();
+			}
+		},
+	);
+
+	it.each(["provider", "adapter", "mismatch", "absent"])(
+		"enforces registration approval on 401 (%s)",
+		async (source) => {
+			const endpoint = new URL("https://registry.example/register");
+			const { provider, fetch, onRedirect } = flow(source === "provider" ? endpoint : undefined);
+			const adapter = adaptOAuthProvider(provider, {
+				approvedRegistrationEndpoint:
+					source === "adapter" ? endpoint : source === "mismatch" ? new URL("/other", endpoint) : undefined,
+			});
+			fetch
+				.mockReset()
+				.mockResolvedValueOnce(Response.json({ resource: serverUrl, authorization_servers: [issuer] }))
+				.mockResolvedValueOnce(Response.json({ ...metadata, registration_endpoint: endpoint.href }))
+				.mockResolvedValueOnce(Response.json(client));
+			const result = adapter.onUnauthorized?.({
+				serverUrl: new URL(serverUrl),
+				response: new Response(null, { status: 401 }),
+				fetch,
+			});
+			if (source === "provider" || source === "adapter") {
+				await expect(result).rejects.toBeInstanceOf(McpOAuthAuthorizationRequiredError);
+				expect(fetch.mock.calls[2][0].href).toBe(endpoint.href);
+				expect(onRedirect).toHaveBeenCalledOnce();
+			} else {
+				await expect(result).rejects.toThrow("issuer origin");
+				expect(fetch).toHaveBeenCalledTimes(2);
+				expect(onRedirect).not.toHaveBeenCalled();
+			}
+		},
+	);
+
+	it("uses an explicitly selected resource document to recover from a discovery redirect", async () => {
+		const authServerMetadataUrl = new URL("https://issuer.example/metadata");
+		const protectedResourceMetadataUrl = new URL("https://resource.example/metadata");
+		const resourceMetadataUrl = new URL("https://resource.example/redirect");
+		const requests: string[] = [];
+		const fetch = vi.fn(async (url: URL) => {
+			requests.push(url.href);
+			if (url.href === authServerMetadataUrl.href) return Response.json(metadata);
+			if (url.href === resourceMetadataUrl.href) return Response.redirect("https://unexpected.example/", 302);
+			if (url.href === protectedResourceMetadataUrl.href)
+				return Response.json({ resource: serverUrl, scopes_supported: ["read"] });
+			throw new Error("Unexpected destination");
+		});
+		const settings = { clientId: "client", authServerMetadataUrl };
+		const options = {
+			serverUrl,
+			clientName: "test",
+			redirectUrl: clientMetadata.redirect_uris[0],
+			store: memoryStore(),
+			challenge: { resourceMetadataUrl },
+			settings,
+		};
+		vi.stubGlobal("fetch", fetch);
+		try {
+			await expect(startMcpSignIn(options)).rejects.toThrow();
+			expect(requests).toEqual([authServerMetadataUrl.href, resourceMetadataUrl.href]);
+			requests.length = 0;
+			const result = await startMcpSignIn({ ...options, settings: { ...settings, protectedResourceMetadataUrl } });
+			expect(requests).toEqual([authServerMetadataUrl.href, protectedResourceMetadataUrl.href]);
+			if (result.kind !== "redirect") throw new Error("Expected browser step");
+			const url = new URL(result.authorizationUrl);
+			expect(url.searchParams.get("scope")).toBe("read");
+			expect(url.searchParams.get("resource")).toBe(serverUrl);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("keeps explicitly selected discovery separate from cached metadata", async () => {
+		const { provider, fetch } = flow();
+		const cached = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+		await provider.saveDiscoveryState(cached);
+		const protectedResourceMetadataUrl = new URL("https://resource.example/metadata");
+		await expect(authorizeMcp(provider, { serverUrl, fetch, protectedResourceMetadataUrl })).resolves.toBe(
+			"REDIRECT",
+		);
+		expect(fetch.mock.calls[0][0].href).toBe(protectedResourceMetadataUrl.href);
+		expect(await provider.discoveryState()).toEqual(cached);
+	});
+
+	it.each(["missing", "malformed", "mismatched"])(
+		"requires valid protected metadata when explicitly selected (%s)",
+		async (kind) => {
+			const { provider, fetch, onRedirect } = flow();
+			const resource =
+				kind === "missing"
+					? new Response(null, { status: 404 })
+					: Response.json(kind === "malformed" ? {} : { resource: "https://other.example" });
+			fetch.mockReset().mockResolvedValueOnce(Response.json(metadata)).mockResolvedValueOnce(resource);
+			await expect(
+				authorizeMcp(provider, {
+					serverUrl,
+					fetch,
+					authorizationServerMetadataUrl: new URL("https://issuer.example/metadata"),
+					resourceMetadataUrl: new URL("https://resource.example/metadata"),
+				}),
+			).rejects.toThrow();
+			expect(fetch).toHaveBeenCalledTimes(2);
+			expect(onRedirect).not.toHaveBeenCalled();
+		},
+	);
 
 	it("allows same-origin registration after public discovery", async () => {
 		const { provider, fetch, onRedirect } = flow();

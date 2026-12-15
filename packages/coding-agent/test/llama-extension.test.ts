@@ -996,6 +996,30 @@ describe("llama.cpp extension", () => {
 		expect(controller.provider.getModels()).toEqual([]);
 	});
 
+	// Test the refresh hook directly. The CLI's auth resolver supplies a placeholder key for local inference.
+	it.each([false, true])("gates the ambient API key for a saved server URL (enabled=%s)", async (enabled) => {
+		const url = "http://127.0.0.1:19090";
+		vi.stubEnv("LLAMA_BASE_URL", undefined);
+		vi.stubEnv("LLAMA_API_KEY", "fixture");
+		vi.stubEnv("PIGNULL_ALLOW_AMBIENT_AUTH", enabled ? "1" : undefined);
+		const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [] }));
+		try {
+			await createLlamaProvider().provider.refreshModels?.({
+				credential: { type: "api_key", env: { LLAMA_BASE_URL: url } },
+				stored: undefined,
+				publish: async () => true,
+				allowNetwork: true,
+				signal: new AbortController().signal,
+			});
+			expect(request).toHaveBeenCalledExactlyOnceWith(`${url}/models`, expect.any(Object));
+			expect(new Headers(request.mock.calls[0][1]?.headers).get("authorization")).toBe(
+				enabled ? "Bearer fixture" : null,
+			);
+		} finally {
+			request.mockRestore();
+		}
+	});
+
 	// #12096: ambient LLAMA_BASE_URL / LLAMA_API_KEY are gated behind PIGNULL_ALLOW_AMBIENT_AUTH=1
 	it("refreshes the catalog from LLAMA_BASE_URL and LLAMA_API_KEY only when ambient auth is enabled", async () => {
 		const { url } = await listen((request, response) => {

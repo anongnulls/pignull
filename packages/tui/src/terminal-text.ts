@@ -1,7 +1,7 @@
 // Consume complete sequences in one pass. A malformed sequence cannot hide another introducer:
 // payloads stop at every control, and the final alternative catches even a lone ESC or C1 byte.
 const CONTROL =
-	/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\|\x9c)|[\x00-\x1f\x7f-\x9f]/g;
+	/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\|\x9c)|\x1b[ -/]*[0-~]|[\x00-\x1f\x7f-\x9f]/g;
 const HAS_CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 
 // SGR attributes used by text themes, including indexed and RGB colors. Do not pass through
@@ -29,16 +29,14 @@ function isStyle(sequence: string): boolean {
 // requests, arbitrary metadata, or device commands. Check each chunk and all surrounding text.
 const KITTY = /^\x1b_G(?:a=T,f=100(?:,q=2)?(?:,[Ccriyh]=\d+)*(?:,m=1)?|m=[01]);[A-Za-z0-9+/]*={0,2}\x1b\\$/;
 const ITERM =
-	/\x1b\]1337;File=inline=1;(?:size=\d+;)?width=\d+;height=auto(?:;preserveAspectRatio=0)?:[A-Za-z0-9+/]*={0,2}\x07/y;
+	/^\x1b\]1337;File=inline=1(?:;size=\d+)?(?:;width=(?:auto|\d+(?:px|%)?))?(?:;height=(?:auto|\d+(?:px|%)?))?(?:;name=[A-Za-z0-9+/]+={0,2})?(?:;preserveAspectRatio=0)?:[A-Za-z0-9+/]+={0,2}\x07$/;
+// Only the multi-row Image component needs permission to move up before drawing.
+const ITERM_MULTILINE =
+	/\x1b\]1337;File=inline=1;(?:size=\d+;)?width=\d+;height=auto(?:;preserveAspectRatio=0)?:[A-Za-z0-9+/]+={0,2}\x07/y;
 const RENDER_METADATA = /^\x1b(?:\]133;[ABC]|_pi:\/?fc)\x07$/;
 const LINK = /^\x1b\]8;;[^\x00-\x1f\x7f-\x9f]{0,8192}(?:\x07|\x1b\\)$/;
 
 type Content = "plain" | "styled" | "transformed" | "row";
-
-function isInlineImageAt(text: string, offset: number): boolean {
-	ITERM.lastIndex = offset;
-	return ITERM.test(text);
-}
 
 function filterControls(text: string, content: Content): string {
 	if (!HAS_CONTROL.test(text)) return text;
@@ -47,10 +45,11 @@ function filterControls(text: string, content: Content): string {
 		if (content === "plain") return "";
 		if (isStyle(token) || LINK.test(token)) return token;
 		if (content === "styled") return RENDER_METADATA.test(token) ? token : "";
-		if (KITTY.test(token) || isInlineImageAt(token, 0)) return token;
+		if (KITTY.test(token) || ITERM.test(token)) return token;
 		// The multi-row iTerm2 image component moves up immediately before drawing its image.
 		if (content === "row" && /^\x1b\[\d{1,4}A$/.test(token)) {
-			if (isInlineImageAt(text, offset + token.length)) return token;
+			ITERM_MULTILINE.lastIndex = offset + token.length;
+			if (ITERM_MULTILINE.test(text)) return token;
 		}
 		return "";
 	});

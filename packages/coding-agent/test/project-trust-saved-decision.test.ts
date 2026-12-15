@@ -28,7 +28,7 @@ interface Dirs {
 	extensionFile: string;
 }
 
-function setup(reloadDecision?: "yes" | "no" | "undecided"): Dirs {
+function setup(reloadDecision?: "yes" | "no" | "undecided" | "error"): Dirs {
 	const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-project-trust-saved-")));
 	tempDirs.push(tempRoot);
 	const dirs = {
@@ -61,7 +61,10 @@ export default function (pi) {
 	});
 	const decision = ${JSON.stringify(reloadDecision)};
 	if (decision) {
-		pi.on("project_trust", () => ({ trusted: decision }));
+		pi.on("project_trust", () => {
+			if (decision === "error") throw new Error("trust check failed");
+			return { trusted: decision };
+		});
 		pi.registerCommand("probe-reload", {
 			description: "Simulate project resources appearing during a session",
 			handler: async (_args, ctx) => {
@@ -82,7 +85,12 @@ export default function (pi) {
 	return dirs;
 }
 
-async function probeProjectTrust(dirs: Dirs, command = "hi", flags = ["--no-session"]): Promise<boolean> {
+async function probeProjectTrust(
+	dirs: Dirs,
+	command = "hi",
+	flags = ["--no-session"],
+	checkStderr?: (stderr: string) => void,
+): Promise<boolean> {
 	const child = spawn(
 		process.execPath,
 		[
@@ -121,6 +129,7 @@ async function probeProjectTrust(dirs: Dirs, command = "hi", flags = ["--no-sess
 		});
 	});
 	expect(code, stderr).toBe(0);
+	checkStderr?.(stderr);
 	return (JSON.parse(readFileSync(dirs.probeFile, "utf8")) as { trusted: boolean }).trusted;
 }
 
@@ -151,6 +160,15 @@ describe("saved project trust for projects without trust-requiring resources", (
 		},
 		30_000,
 	);
+
+	it("reports deferred project trust failures on stderr in print mode", async () => {
+		const dirs = setup("error");
+		const trusted = await probeProjectTrust(dirs, "/probe-reload", ["--no-session"], (stderr) => {
+			expect(stderr).toContain("project_trust error: trust check failed");
+		});
+		expect(trusted).toBe(false);
+		expect(existsSync(join(dirs.projectDir, "loads"))).toBe(false);
+	}, 30_000);
 
 	it.each([
 		{ saved: false, flags: [], expected: false },

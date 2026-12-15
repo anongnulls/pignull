@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { Markdown } from "../src/components/markdown.ts";
 import { Text } from "../src/components/text.ts";
 import { TruncatedText } from "../src/components/truncated-text.ts";
-import { encodeKitty, hyperlink } from "../src/terminal-image.ts";
+import { encodeITerm2, encodeKitty, hyperlink } from "../src/terminal-image.ts";
+import { plainTerminalText, styledTerminalText, terminalRow } from "../src/terminal-text.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { stripTerminalSequences } from "../src/utils.ts";
@@ -24,6 +25,33 @@ class Recorder extends VirtualTerminal {
 }
 
 describe("terminal content boundaries", () => {
+	it("drops complete charset designations and preserves supported style resets", () => {
+		const text = "\x1b(Bhello\x1b(B\x1b[m";
+		assert.equal(plainTerminalText(text), "hello");
+		assert.equal(styledTerminalText(text), "hello\x1b[m");
+		assert.equal(terminalRow(text), "hello\x1b[m");
+	});
+
+	it("keeps safe inline iTerm2 images without accepting file transfers or arbitrary parameters", () => {
+		for (const dimensions of [
+			{},
+			{ height: 2 },
+			{ width: 3, height: 2 },
+			{ width: 3, height: "auto" },
+			{ width: "50%", height: "32px", name: "test.png", preserveAspectRatio: false },
+		]) {
+			const image = encodeITerm2("AAAA", dimensions);
+			assert.equal(terminalRow(image + clipboard), image);
+			assert.equal(plainTerminalText(image), "");
+		}
+		const single = encodeITerm2("AAAA");
+		assert.equal(terminalRow(`\x1b[2A${single}`), single);
+		assert.equal(terminalRow(encodeITerm2("AAAA", { inline: false })), "");
+		assert.equal(terminalRow(encodeITerm2("AAAA", { width: "2;inline=0" })), "");
+		assert.equal(terminalRow("\x1b]1337;SetMark\x07"), "");
+		assert.equal(terminalRow("\x1b_Ga=T,f=100,t=f;AAAA\x1b\\"), "");
+	});
+
 	it("filters every streamed prefix before measuring or wrapping text", () => {
 		const text = new Text("", 0, 0);
 		const markdown = new Markdown("", 0, 0, defaultMarkdownTheme);

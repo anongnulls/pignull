@@ -164,6 +164,8 @@ await connected;
 
 Inject `McpOAuthStateStore` into `McpOAuthProvider` for durable credentials. The package does not open a browser or choose where credentials are stored.
 
+When registration is hosted on another public origin, verify the exact HTTPS URL before passing it as `approvedRegistrationEndpoint` to `McpOAuthProvider` or to `adaptOAuthProvider(oauth, { approvedRegistrationEndpoint })`. An explicit adapter setting takes precedence. The advertised endpoint must match the approval.
+
 #### Sign-in in two halves
 
 Use `startMcpSignIn()` and `completeMcpSignIn()` to handle the two halves of sign-in in separate requests. Both calls share an `McpOAuthServerStore`, a state store with a refresh lock. The caller chooses a loopback redirect URI or an HTTPS callback route it controls. `startMcpSignIn()` first tries to refresh the stored tokens under the store's refresh lock, so never call it while holding that lock; its `redirect` result is plain data the application can persist until the response arrives. Pass `completeMcpSignIn()` the same options, including the redirect URI you chose (not `started.redirectUrl`, which may be a variant specific to the MCP server).

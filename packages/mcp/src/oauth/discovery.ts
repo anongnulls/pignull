@@ -139,6 +139,18 @@ export async function discoverOAuthServerInfo(
 		signal?: AbortSignal;
 	} = {},
 ): Promise<OAuthServerInfo> {
+	// Check the configured issuer independently. A protected-resource document named explicitly
+	// by the caller or challenge is still required, even when discovery of the issuer is disabled.
+	let configured: AuthorizationServerMetadata | undefined;
+	if (options.authorizationServerMetadataUrl) {
+		const url = options.authorizationServerMetadataUrl;
+		const response = await fetchMetadata(url, { ...options, serverUrl }, LATEST_PROTOCOL_VERSION);
+		if (!response.ok) {
+			discard(response);
+			throw new Error(`HTTP ${response.status} loading authorization server metadata from ${url}`);
+		}
+		configured = parseAuthorizationServerMetadata(await response.json());
+	}
 	let resourceMetadata: OAuthProtectedResourceMetadata | undefined;
 	try {
 		resourceMetadata = await discoverProtectedResourceMetadata(serverUrl, {
@@ -147,18 +159,16 @@ export async function discoverOAuthServerInfo(
 			signal: options.signal,
 		});
 	} catch (error) {
-		if (error instanceof TypeError || error instanceof OAuthInsecureEndpointError || options.signal?.aborted)
+		if (
+			options.resourceMetadataUrl ||
+			error instanceof TypeError ||
+			error instanceof OAuthInsecureEndpointError ||
+			options.signal?.aborted
+		)
 			throw error;
 	}
-	if (options.authorizationServerMetadataUrl) {
-		const url = options.authorizationServerMetadataUrl;
-		const response = await fetchMetadata(url, { ...options, serverUrl }, LATEST_PROTOCOL_VERSION);
-		if (!response.ok) {
-			discard(response);
-			throw new Error(`HTTP ${response.status} loading authorization server metadata from ${url}`);
-		}
-		const metadata = parseAuthorizationServerMetadata(await response.json());
-		return { authorizationServerUrl: metadata.issuer, authorizationServerMetadata: metadata, resourceMetadata };
+	if (configured) {
+		return { authorizationServerUrl: configured.issuer, authorizationServerMetadata: configured, resourceMetadata };
 	}
 	const authorizationServerUrl = resourceMetadata?.authorization_servers?.[0] ?? String(new URL("/", serverUrl));
 	return {

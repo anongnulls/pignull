@@ -163,11 +163,12 @@ function validateOAuth(value: unknown, options: McpServerConfigOptions): string 
 		);
 		if (callbackError) return callbackError;
 	}
-	const approved = value.approvedRegistrationEndpoint;
-	if (approved !== undefined) {
+	for (const field of ["approvedRegistrationEndpoint", "protectedResourceMetadataUrl"]) {
+		const approved = value[field];
+		if (approved === undefined) continue;
 		const url = typeof approved === "string" && URL.canParse(approved) ? new URL(approved) : undefined;
 		if (!url || url.protocol !== "https:" || url.username || url.password || url.hash) {
-			return "oauth.approvedRegistrationEndpoint must be an https URL without credentials or fragment";
+			return `oauth.${field} must be an https URL without credentials or fragment`;
 		}
 	}
 	const metadataUrl = value.authServerMetadataUrl;

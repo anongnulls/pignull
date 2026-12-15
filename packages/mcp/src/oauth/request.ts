@@ -2,7 +2,7 @@ import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { addAbortListener } from "node:events";
 import { BlockList, isIP, type LookupFunction } from "node:net";
-import { Client, Dispatcher1Wrapper, EnvHttpProxyAgent } from "undici";
+import { Client, type Dispatcher, Dispatcher1Wrapper, EnvHttpProxyAgent } from "undici";
 import type { McpFetch } from "../auth-provider.ts";
 import { OAuthInsecureEndpointError } from "./errors.ts";
 
@@ -89,13 +89,44 @@ export async function oauthLookup(url: URL, serverUrl: string | URL | undefined,
 		if (options.all) return callback(null, answers);
 		callback(null, answers[0].address, answers[0].family);
 	};
-	const { address, family: version } = answers[0];
-	return { local, lookup: pinned, address: version === 6 ? `[${address}]` : address };
+	const addresses = answers.map(({ address, family }) => (family === 6 ? `[${address}]` : address));
+	return { local, lookup: pinned, addresses };
+}
+
+// Only the proxy client sees this interceptor. Once a tunnel succeeds, TLS and the OAuth
+// request run outside this retry loop, so an application POST can never be replayed here.
+function proxyTunnels(targets: string[], signal: AbortSignal): Dispatcher.DispatcherComposeInterceptor {
+	return (dispatch) => (request, handler) => {
+		if (request.method !== "CONNECT") throw new OAuthDestinationError("Expected an OAuth proxy tunnel");
+		const attempt = (index: number): boolean => {
+			const target = targets[index];
+			const next = () => index + 1 < targets.length && !signal.aborted;
+			return dispatch(
+				{ ...request, path: target, headers: { ...request.headers, host: target } },
+				{
+					onRequestStart: (controller, context) => handler.onRequestStart?.(controller, context),
+					onRequestUpgrade(controller, status, headers, socket) {
+						if (status === 200 || status === 407 || !next()) {
+							handler.onRequestUpgrade?.(controller, status, headers, socket);
+							return;
+						}
+						socket.on("error", () => {}).destroy();
+						attempt(index + 1);
+					},
+					onResponseError(controller, error) {
+						if (next() && error.name !== "AbortError") attempt(index + 1);
+						else handler.onResponseError?.(controller, error);
+					},
+				},
+			);
+		};
+		return attempt(0);
+	};
 }
 
 // Preserve HTTP(S)_PROXY and NO_PROXY without letting the proxy resolve the destination again.
 // CONNECT targets a checked address. TLS and the HTTP request still use the original hostname.
-function oauthDispatcher(url: URL, pinned: Awaited<ReturnType<typeof oauthLookup>>) {
+function oauthDispatcher(url: URL, pinned: Awaited<ReturnType<typeof oauthLookup>>, signal: AbortSignal) {
 	for (const proxy of [
 		process.env.https_proxy ?? process.env.HTTPS_PROXY,
 		process.env.http_proxy ?? process.env.HTTP_PROXY,
@@ -103,17 +134,14 @@ function oauthDispatcher(url: URL, pinned: Awaited<ReturnType<typeof oauthLookup
 		if (proxy && !/^https?:\/\//i.test(proxy))
 			throw new OAuthDestinationError("OAuth requires an HTTP or HTTPS proxy");
 	}
-	const target = `${pinned.address}:${url.port || (url.protocol === "https:" ? 443 : 80)}`;
+	const port = url.port || (url.protocol === "https:" ? 443 : 80);
+	const targets = pinned.addresses.map((address) => `${address}:${port}`);
 	const agent = new EnvHttpProxyAgent({
 		connect: { lookup: pinned.lookup },
 		// Local access applies only to this machine, never the proxy's loopback interface.
 		noProxy: pinned.local ? "*" : undefined,
 		proxyTunnel: true,
-		clientFactory: (origin, opts) =>
-			new Client(origin, opts).compose((dispatch) => (request, handler) => {
-				if (request.method !== "CONNECT") throw new OAuthDestinationError("Expected an OAuth proxy tunnel");
-				return dispatch({ ...request, path: target, headers: { ...request.headers, host: target } }, handler);
-			}),
+		clientFactory: (origin, opts) => new Client(origin, opts).compose(proxyTunnels(targets, signal)),
 	});
 	// Node's built-in fetch can use the legacy dispatcher API. The wrapper also accepts modern handlers.
 	return new Dispatcher1Wrapper(agent);
@@ -130,7 +158,7 @@ export async function oauthRequest(endpoint: URL, options: OAuthRequestOptions, 
 	const signal = oauthDeadline(options.signal);
 	const pinned = await oauthLookup(url, options.serverUrl, signal);
 	signal.throwIfAborted();
-	const dispatcher = oauthDispatcher(url, pinned);
+	const dispatcher = oauthDispatcher(url, pinned, signal);
 	try {
 		// Node and npm distribute incompatible FormData declarations in their dispatcher types.
 		const request: RequestInit = {

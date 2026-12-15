@@ -361,6 +361,9 @@ export interface DefaultResourceLoaderOptions {
 	appendSystemPromptOverride?: (base: string[]) => string[];
 }
 
+/** The loader has discarded project resources and can be rebound without project authority. */
+export class ProjectTrustReloadError extends Error {}
+
 export class DefaultResourceLoader implements ResourceLoader {
 	private cwd: string;
 	private readonly trustRoot: string;
@@ -566,10 +569,33 @@ export class DefaultResourceLoader implements ResourceLoader {
 		);
 	}
 
+	private rejectProjectTrust(message: string, safeExtensions?: LoadExtensionsResult, cause?: unknown): never {
+		this.settingsManager.setProjectTrusted(false);
+		this.extensionsResult = safeExtensions ?? { extensions: [], errors: [], runtime: createExtensionRuntime() };
+		this.skills = [];
+		this.skillDiagnostics = [];
+		this.prompts = [];
+		this.promptDiagnostics = [];
+		this.themes = [];
+		this.themeDiagnostics = [];
+		this.agentsFiles = [];
+		this.systemPrompt = undefined;
+		this.systemPromptSourcePath = undefined;
+		this.appendSystemPrompt = [];
+		this.appendSystemPromptSourcePaths = [];
+		this.lastSkillPaths = [];
+		this.lastPromptPaths = [];
+		this.lastThemePaths = [];
+		this.extensionSkillSourceInfos.clear();
+		this.extensionPromptSourceInfos.clear();
+		this.extensionThemeSourceInfos.clear();
+		this.resourceMetadataByPath.clear();
+		throw new ProjectTrustReloadError(message, { cause });
+	}
+
 	private checkTrustRoot(): void {
 		if (!pathsEqual(this.trustRoot, canonicalizePath(this.cwd))) {
-			this.settingsManager.setProjectTrusted(false);
-			throw new Error("Project directory changed. Start a new session to review project trust.");
+			this.rejectProjectTrust("Project directory changed. Start a new session to review project trust.");
 		}
 	}
 
@@ -596,11 +622,19 @@ export class DefaultResourceLoader implements ResourceLoader {
 				? this.pendingTrust.resolve
 				: undefined);
 		if (resolveTrust) {
-			preTrustExtensions = await this.loadProjectTrustExtensions();
-			const projectTrusted = await resolveTrust({
-				extensionsResult: preTrustExtensions,
-				projectTrustContext: options?.projectTrustContext,
-			});
+			let projectTrusted: boolean;
+			try {
+				preTrustExtensions = await this.loadProjectTrustExtensions();
+				projectTrusted = await resolveTrust({
+					extensionsResult: preTrustExtensions,
+					projectTrustContext: options?.projectTrustContext,
+				});
+			} catch (error) {
+				this.checkTrustRoot();
+				// Only the freshly bootstrapped user/CLI extensions are safe to rebind.
+				const reason = error instanceof Error ? error.message : String(error);
+				this.rejectProjectTrust(`Project trust check failed: ${reason}`, preTrustExtensions, error);
+			}
 			this.checkTrustRoot();
 			this.pendingTrust = undefined;
 			this.settingsManager.setProjectTrusted(projectTrusted);

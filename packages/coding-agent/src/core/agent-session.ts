@@ -123,7 +123,7 @@ import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
-import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { ProjectTrustReloadError, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
@@ -3980,7 +3980,19 @@ export class AgentSession {
 		const previousDefaultTools = new Set(getDefaultTools());
 		await this.settingsManager.reload();
 		resetApiProviders();
-		await this._resourceLoader.reload({ projectTrustContext: options?.projectTrustContext });
+		try {
+			await this._resourceLoader.reload({ projectTrustContext: options?.projectTrustContext });
+		} catch (error) {
+			if (error instanceof ProjectTrustReloadError) {
+				// The old runner is stale. Use only the loader's untrusted fallback, never its previous project.
+				this.settingsManager.setProjectTrusted(false);
+				this.syncQueueModesFromSettings();
+				this._pendingToolNames.clear();
+				this._restoredToolNames.clear();
+				this._buildRuntime({ activeToolNames: this.getActiveToolNames() });
+			}
+			throw error;
+		}
 		this.syncQueueModesFromSettings();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
