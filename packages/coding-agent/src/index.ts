@@ -1,3 +1,5 @@
+import "./security/egress-firewall.ts";
+
 // Core session management
 
 export { type Args, parseArgs } from "./cli/args.ts";

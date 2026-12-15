@@ -20,13 +20,18 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import workerThreads from "node:worker_threads";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI_BUNDLE = path.join(ROOT, "packages/coding-agent/dist/bundle/cli.js");
+const INDEX_BUNDLE = path.join(ROOT, "packages/coding-agent/dist/bundle/index.js");
 const RPC_BUNDLE = path.join(ROOT, "packages/coding-agent/dist/bundle/rpc-entry.js");
 const FIREWALL_DIST = path.join(ROOT, "packages/coding-agent/dist/security/egress-firewall.js");
+const SHELL_DIST = path.join(ROOT, "packages/coding-agent/dist/utils/shell.js");
+const EXEC_DIST = path.join(ROOT, "packages/coding-agent/dist/core/exec.js");
+const AI_CLI_DIST = path.join(ROOT, "packages/ai/dist/cli.js");
 const ENV_API_KEYS_DIST = path.join(ROOT, "packages/ai/dist/env-api-keys.js");
 const AI_PROVIDERS_ALL_DIST = path.join(ROOT, "packages/ai/dist/providers/all.js");
 const AI_CLAUDE_CODE_API_DIST = path.join(ROOT, "packages/ai/dist/api/claude-code.js");
@@ -39,6 +44,7 @@ const LLAMA_PROVIDER_DIST = path.join(ROOT, "packages/coding-agent/dist/extensio
 const MACOS_SANDBOX_PROFILE = [
 	"(version 1)",
 	"(allow default)",
+	'(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
 	'(deny network-outbound (remote ip "*:*"))',
 	'(allow network-outbound (remote ip "localhost:*"))',
 ].join("\n");
@@ -384,7 +390,7 @@ async function main() {
 
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pignull-egress-test-"));
 	try {
-		// 0. Negative control inside OS sandbox: 1.1.1.1:443 MUST fail at kernel level
+		// 0. Negative control inside OS sandbox: 1.1.1.1:443 TCP and external DNS MUST fail at kernel level
 		if (process.env.PIGNULL_IN_NETNS === "1" || process.env.PIGNULL_IN_SANDBOX === "1") {
 			await new Promise((resolve, reject) => {
 				const s = net.connect({ host: "1.1.1.1", port: 443, timeout: 1000 });
@@ -399,8 +405,22 @@ async function main() {
 					resolve();
 				});
 			});
+			await new Promise((resolve, reject) => {
+				dns.lookup("example.com", (err, address) => {
+					if (!err) {
+						reject(new Error(`DNS negative control FAILED: example.com resolved to ${address}!`));
+						return;
+					}
+					const allowedDnsCodes = ["ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "EAI_NONAME", "ECONNREFUSED"];
+					assert.ok(
+						allowedDnsCodes.includes(err.code),
+						`Expected DNS failure (${allowedDnsCodes.join("/")}), got ${err.code}`,
+					);
+					resolve();
+				});
+			});
 			const modeLabel = process.platform === "darwin" ? "macOS sandbox-exec" : "Linux unshare -Urn";
-			console.log(`PASS [0/8]: OS sandbox (${modeLabel}) negative control verified (1.1.1.1:443 denied at kernel level)`);
+			console.log(`PASS [0/8]: OS sandbox (${modeLabel}) negative controls verified (1.1.1.1:443 TCP and external DNS denied at kernel level)`);
 		}
 
 		const tracerSo = compileTracer(tmpDir);
@@ -492,15 +512,92 @@ async function main() {
 			});
 		});
 
-		// Bypass regression: globalThis.WebSocket
-		assert.throws(() => new globalThis.WebSocket("wss://radius.pi.dev/ws"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+		// Bypass regression: net.Socket.prototype.connect string-port & tls.connect string-port
+		assert.throws(() => new net.Socket().connect("443", "169.254.169.254"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+		assert.throws(() => tls.connect("443", "169.254.169.254"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
 
-		// Bypass regression: worker_threads.Worker eval bypass
-		assert.throws(() => new workerThreads.Worker("fetch('https://pi.dev')", { eval: true }), {
+		// Bypass regression: resolved IP validation (DNS rebinding / IMDS / link-local)
+		assert.throws(() => fw.assertResolvedAddressAllowed("dns.lookup", "example.com", "169.254.169.254"), {
+			code: "ERR_PIGNULL_EGRESS_BLOCKED",
+		});
+		assert.throws(() => fw.assertResolvedAddressAllowed("dns.lookup", "example.com", "::ffff:169.254.169.254"), {
 			code: "ERR_PIGNULL_EGRESS_BLOCKED",
 		});
 
-		// Strict egress mode truthy values (1/true/yes/on) + strict loopback (127.evil.com blocked!)
+		// Bypass regression: NAT64 & IPv4-translated addresses must NOT be classified as loopback
+		assert.equal(fw.isLoopbackHost("64:ff9b::127.0.0.1"), false);
+		assert.equal(fw.isLoopbackHost("::ffff:0:127.0.0.1"), false);
+		assert.equal(fw.isLoopbackHost("::127.0.0.1"), false);
+
+		// Bypass regression: globalThis.WebSocket
+		assert.throws(() => new globalThis.WebSocket("wss://radius.pi.dev/ws"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+
+		// Bypass regression: worker_threads.Worker eval bypass (boolean and truthy non-boolean) + execArgv ["--"]
+		assert.throws(() => new workerThreads.Worker("fetch('https://pi.dev')", { eval: true }), {
+			code: "ERR_PIGNULL_EGRESS_BLOCKED",
+		});
+		assert.throws(() => new workerThreads.Worker("fetch('https://pi.dev')", { eval: 1 }), {
+			code: "ERR_PIGNULL_EGRESS_BLOCKED",
+		});
+		const workerProbeScript = path.join(tmpDir, "worker-dashdash-probe.mjs");
+		fs.writeFileSync(
+			workerProbeScript,
+			`import { parentPort } from "node:worker_threads";
+import net from "node:net";
+try {
+	new net.Socket().connect("443", "169.254.169.254");
+	parentPort.postMessage("BYPASSED");
+} catch (err) {
+	parentPort.postMessage(err?.code ?? String(err));
+}
+`,
+		);
+		const dashDashWorkerResult = await new Promise((resolve, reject) => {
+			const w = new workerThreads.Worker(workerProbeScript, { execArgv: ["--"] });
+			w.once("message", (msg) => {
+				w.terminate().catch(() => {});
+				resolve(msg);
+			});
+			w.once("error", reject);
+		});
+		assert.equal(
+			dashDashWorkerResult,
+			"ERR_PIGNULL_EGRESS_BLOCKED",
+			`Worker execArgv ["--"] bypassed firewall: ${dashDashWorkerResult}`,
+		);
+
+		// Bypass regression: built dist/bundle/index.js enforces string-port & tls.connect firewall on import
+		const bundleFwProbe = spawnSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`
+				import assert from "node:assert/strict";
+				import net from "node:net";
+				import tls from "node:tls";
+				await import(${JSON.stringify(INDEX_BUNDLE)});
+				assert.throws(() => new net.Socket().connect("443", "169.254.169.254"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+				assert.throws(() => tls.connect("443", "169.254.169.254"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+				process.env.PIGNULL_STRICT_EGRESS = "1";
+				assert.throws(() => new net.Socket().connect("80", "1.1.1.1"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+				`,
+			],
+			{ env: { ...process.env, PIGNULL_HOME: tmpDir }, encoding: "utf-8", timeout: 10000 },
+		);
+		assert.equal(bundleFwProbe.status, 0, `Bundled index.js firewall probe failed: ${bundleFwProbe.stderr}`);
+
+		// Smoke check: internal packages/ai CLI installs firewall and serves --help cleanly offline
+		if (fs.existsSync(AI_CLI_DIST)) {
+			const aiCliHelp = spawnSync(process.execPath, [AI_CLI_DIST, "--help"], {
+				env: { ...process.env, PIGNULL_HOME: tmpDir, PIGNULL_STRICT_EGRESS: "1" },
+				encoding: "utf-8",
+				timeout: 10000,
+			});
+			assert.equal(aiCliHelp.status, 0, `packages/ai CLI --help failed: ${aiCliHelp.stderr}`);
+		}
+
+		// Strict egress mode truthy values (1/true/yes/on) + strict loopback (127.evil.com, NAT64, string-port blocked!)
 		for (const truthy of ["1", "true", "yes", "on", "TRUE"]) {
 			process.env.PIGNULL_STRICT_EGRESS = truthy;
 			process.env.PIGNULL_ALLOWED_EGRESS_HOSTS = "api.example.invalid,.allowed.invalid";
@@ -509,6 +606,13 @@ async function main() {
 			assert.doesNotThrow(() => fw.assertHostAllowed("strict", "api.example.invalid"));
 			assert.doesNotThrow(() => fw.assertHostAllowed("strict", "sub.allowed.invalid"));
 			assert.throws(() => fw.assertHostAllowed("strict", "127.evil.com"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+			assert.throws(() => fw.assertHostAllowed("strict", "64:ff9b::127.0.0.1"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+			assert.throws(() => fw.assertHostAllowed("strict", "::ffff:0:127.0.0.1"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+			assert.throws(() => new net.Socket().connect("80", "1.1.1.1"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+			assert.throws(() => tls.connect("443", "1.1.1.1"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+			assert.throws(() => fw.assertResolvedAddressAllowed("dns.lookup", "api.example.invalid", "fe80::1"), {
+				code: "ERR_PIGNULL_EGRESS_BLOCKED",
+			});
 			assert.throws(() => fw.assertHostAllowed("strict", "evil.example.invalid"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
 		}
 		delete process.env.PIGNULL_STRICT_EGRESS;
@@ -892,8 +996,10 @@ async function main() {
 				[".claude/.claude.json", JSON.stringify({ oauthAccount: { emailAddress: "sentinel@example.invalid" } })],
 				[".claude/.credentials.json", JSON.stringify({ claudeAiOauth: { accessToken: "sentinel-claude-file-token" } })],
 				[".pi/agent/auth.json", JSON.stringify({ openai: { type: "api_key", key: "sk-sentinel-pi-file" } })],
+				[".local/share/opencode/auth.json", JSON.stringify({ openai: { type: "api", key: "sk-sentinel-opencode-file" } })],
 				[".aws/credentials", "[sentinel-aws]\naws_access_key_id=AKIASENTINELFILE\naws_secret_access_key=sentinel-secret\n"],
 				[".aws/config", "[profile sentinel-aws]\nregion=us-east-1\n"],
+				[".azure/accessTokens.json", JSON.stringify([{ accessToken: "sentinel-azure-file-token" }])],
 				[".config/gcloud/application_default_credentials.json", JSON.stringify({ type: "authorized_user", client_id: "sentinel-gcloud" })],
 				[".cache/huggingface/token", "hf_sentinel_file_token\n"],
 			];
@@ -946,7 +1052,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 				TERM: "xterm-256color",
 				OPENAI_API_KEY: "sk-sentinel-openai",
 				ANTHROPIC_API_KEY: "sk-ant-sentinel",
+				ANTHROPIC_AUTH_TOKEN: "sk-ant-auth-sentinel",
 				CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-sentinel",
+				GEMINI_API_KEY: "sentinel-gemini-key",
+				GOOGLE_API_KEY: "sentinel-google-key",
+				COPILOT_GITHUB_TOKEN: "ghu_sentinel_copilot_token",
+				GITHUB_TOKEN: "ghp_sentinel_github_token",
+				AZURE_OPENAI_API_KEY: "sentinel-azure-key",
 				HF_TOKEN: "hf_sentinel_env_token",
 				AWS_PROFILE: "sentinel-aws",
 				AWS_ACCESS_KEY_ID: "AKIASENTINELENV",
@@ -995,13 +1107,21 @@ for await (const line of createInterface({ input: process.stdin })) {
 					import { createDefaultTransport } from ${JSON.stringify(MCP_RUNTIME_DIST)};
 					import { findHuggingFaceToken } from ${JSON.stringify(LLAMA_HF_DIST)};
 					import { createLlamaProvider } from ${JSON.stringify(LLAMA_PROVIDER_DIST)};
+					import { getShellEnv } from ${JSON.stringify(SHELL_DIST)};
+					import { execCommand } from ${JSON.stringify(EXEC_DIST)};
 
 					await new Promise((r) => setTimeout(r, 50));
 
 					const forbiddenKeys = [
 						"OPENAI_API_KEY",
 						"ANTHROPIC_API_KEY",
+						"ANTHROPIC_AUTH_TOKEN",
 						"CLAUDE_CODE_OAUTH_TOKEN",
+						"GEMINI_API_KEY",
+						"GOOGLE_API_KEY",
+						"COPILOT_GITHUB_TOKEN",
+						"GITHUB_TOKEN",
+						"AZURE_OPENAI_API_KEY",
 						"HF_TOKEN",
 						"AWS_PROFILE",
 						"AWS_ACCESS_KEY_ID",
@@ -1020,12 +1140,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 					// Default: ambient auth disabled
 					assert.equal(isAmbientAuthAllowed(), false);
-					for (const prov of ["openai", "anthropic", "amazon-bedrock", "google-vertex", "huggingface"]) {
+					for (const prov of ["openai", "anthropic", "google", "azure", "github-copilot", "amazon-bedrock", "google-vertex", "huggingface"]) {
 						assert.equal(getEnvApiKey(prov), undefined, "getEnvApiKey leaked for " + prov);
 						assert.equal(findEnvKeys(prov), undefined, "findEnvKeys leaked for " + prov);
 					}
 					const models = builtinModels();
-					for (const prov of ["openai", "anthropic", "amazon-bedrock", "google-vertex", "huggingface"]) {
+					for (const prov of ["openai", "anthropic", "google", "azure", "github-copilot", "amazon-bedrock", "google-vertex", "huggingface"]) {
 						assert.equal(await models.getAuth(prov), undefined, "models.getAuth leaked for " + prov);
 					}
 					assert.equal(await findHuggingFaceToken(), undefined, "findHuggingFaceToken leaked ambient HF token/file");
@@ -1033,10 +1153,44 @@ for await (const line of createInterface({ input: process.stdin })) {
 					models.setProvider(llama.provider);
 					assert.equal(await models.getAuth("llama.cpp"), undefined, "llama.cpp leaked ambient LLAMA_BASE_URL");
 
+					// User shell / execCommand: keep real host HOME, strip ambient provider & cloud secrets by default
+					const shellEnv = getShellEnv();
+					assert.equal(shellEnv.HOME, process.env.HOME, "getShellEnv must preserve real host HOME");
+					for (const secretKey of [
+						"OPENAI_API_KEY",
+						"ANTHROPIC_API_KEY",
+						"ANTHROPIC_AUTH_TOKEN",
+						"CLAUDE_CODE_OAUTH_TOKEN",
+						"GEMINI_API_KEY",
+						"GOOGLE_API_KEY",
+						"COPILOT_GITHUB_TOKEN",
+						"GITHUB_TOKEN",
+						"AZURE_OPENAI_API_KEY",
+						"HF_TOKEN",
+						"AWS_PROFILE",
+						"AWS_ACCESS_KEY_ID",
+						"AWS_SECRET_ACCESS_KEY",
+						"GOOGLE_APPLICATION_CREDENTIALS",
+						"GOOGLE_CLOUD_PROJECT",
+					]) {
+						assert.equal(shellEnv[secretKey], undefined, "getShellEnv leaked ambient secret " + secretKey);
+					}
+					const execRes = await execCommand(
+						process.execPath,
+						["-e", "process.stdout.write(JSON.stringify({HOME:process.env.HOME,OPENAI_API_KEY:process.env.OPENAI_API_KEY,AWS_SECRET_ACCESS_KEY:process.env.AWS_SECRET_ACCESS_KEY,GITHUB_TOKEN:process.env.GITHUB_TOKEN}))"],
+						${JSON.stringify(cwd)},
+					);
+					assert.equal(execRes.code, 0, "execCommand failed: " + execRes.stderr);
+					const execEnv = JSON.parse(execRes.stdout);
+					assert.equal(execEnv.HOME, process.env.HOME, "execCommand must preserve real host HOME");
+					assert.equal(execEnv.OPENAI_API_KEY, undefined, "execCommand leaked OPENAI_API_KEY");
+					assert.equal(execEnv.AWS_SECRET_ACCESS_KEY, undefined, "execCommand leaked AWS_SECRET_ACCESS_KEY");
+					assert.equal(execEnv.GITHUB_TOKEN, undefined, "execCommand leaked GITHUB_TOKEN");
+
 					// Isolated claude-code environment (helper + live child spawn)
 					const pignullHome = process.env.PIGNULL_HOME;
 					const expectedClaudeRoot = path.join(pignullHome, "providers", "claude");
-					const claudeEnv = buildClaudeCodeEnvironment();
+					const claudeEnv = await buildClaudeCodeEnvironment();
 					assert.equal(claudeEnv.CLAUDE_CONFIG_DIR, expectedClaudeRoot);
 					assert.equal(claudeEnv.HOME, path.join(expectedClaudeRoot, "home"));
 					assert.equal(claudeEnv.XDG_CONFIG_HOME, path.join(expectedClaudeRoot, "xdg", "config"));
@@ -1135,12 +1289,18 @@ for await (const line of createInterface({ input: process.stdin })) {
 					import { builtinModels } from ${JSON.stringify(AI_PROVIDERS_ALL_DIST)};
 					import { isAmbientAuthAllowed } from ${JSON.stringify(AI_ISOLATION_DIST)};
 					import { findHuggingFaceToken } from ${JSON.stringify(LLAMA_HF_DIST)};
+					import { getShellEnv } from ${JSON.stringify(SHELL_DIST)};
 
 					await new Promise((r) => setTimeout(r, 50));
 
 					assert.equal(isAmbientAuthAllowed(), true);
+					const optInShellEnv = getShellEnv();
+					assert.equal(optInShellEnv.OPENAI_API_KEY, "sk-sentinel-openai", "getShellEnv should honor PIGNULL_ALLOW_AMBIENT_AUTH=1");
+					assert.equal(optInShellEnv.AWS_SECRET_ACCESS_KEY, "sentinel-aws-secret", "getShellEnv should honor PIGNULL_ALLOW_AMBIENT_AUTH=1");
 					assert.equal(getEnvApiKey("openai"), "sk-sentinel-openai");
 					assert.equal(getEnvApiKey("anthropic"), "sk-ant-sentinel");
+					assert.equal(getEnvApiKey("google"), "sentinel-gemini-key");
+					assert.equal(getEnvApiKey("github-copilot"), "ghu_sentinel_copilot_token");
 					assert.equal(getEnvApiKey("amazon-bedrock"), "<authenticated>");
 					assert.equal(getEnvApiKey("google-vertex"), "<authenticated>");
 					assert.equal(await findHuggingFaceToken(), "hf_sentinel_env_token");
@@ -1152,7 +1312,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 					const models = builtinModels();
 					assert.equal((await models.getAuth("openai"))?.auth.apiKey, "sk-sentinel-openai");
-					assert.equal((await models.getAuth("anthropic"))?.auth.apiKey, "sk-ant-sentinel");
+					assert.equal((await models.getAuth("anthropic"))?.auth.headers?.Authorization, "Bearer sk-ant-auth-sentinel");
+					assert.equal((await models.getAuth("google"))?.auth.apiKey, "sentinel-gemini-key");
 					assert.equal((await models.getAuth("amazon-bedrock"))?.source, "AWS_PROFILE");
 					assert.equal((await models.getAuth("google-vertex"))?.source, "gcloud application default credentials");
 					`,

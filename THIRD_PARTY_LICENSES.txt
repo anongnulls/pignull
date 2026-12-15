@@ -102,8 +102,8 @@ Copyright (c) 2024 Tatsunori Uchino, and authors and contributors of original pa
 - packages/ai/test/streaming-json.test.ts (FIX_JSON_VECTORS, lines 438-505)
   Test vectors adapted from Vercel AI SDK fix-json.test.ts
   (https://github.com/vercel/ai/blob/main/packages/ai/src/util/fix-json.test.ts).
-  Copyright (c) Vercel, Inc. (Apache License 2.0,
-  https://www.apache.org/licenses/LICENSE-2.0).
+  Copyright (c) Vercel, Inc. (Apache License 2.0; full license text in
+  packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt).
   Apache-2.0 Section 4(b) modification notice: Upstream test strings were
   adapted into [input, expected] tuples using JSON.parse() of the repaired
   output, and trailing-dot numeric expectations ("12." and "12.e") were
@@ -177,5 +177,5 @@ Provider integrations without a shared public OAuth client ID do not embed
 upstream or third-party editor credentials and require explicit user
 configuration:
 - GitHub Copilot: set PIGNULL_GITHUB_COPILOT_CLIENT_ID
-- Radius gateway: set PIGNULL_RADIUS_OAUTH_CLIENT_ID
+- Radius gateway: disabled in pignull (no hosted gateway connection)
 - GitLab Duo (example extension): set PIGNULL_GITLAB_DUO_OAUTH_CLIENT_ID (or GITLAB_DUO_OAUTH_CLIENT_ID)

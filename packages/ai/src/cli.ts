@@ -5,16 +5,39 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AuthPrompt, OAuthCredential, Provider } from "./index.ts";
-import { builtinProviders } from "./providers/all.ts";
-import { googleAiUltraProviderFromEnv } from "./providers/google-ai-ultra.ts";
+
+async function installCliEgressFirewall(): Promise<void> {
+	const selfDir = dirname(fileURLToPath(import.meta.url));
+	const candidates = [
+		join(selfDir, "..", "..", "coding-agent", "dist", "security", "egress-firewall.js"),
+		join(selfDir, "..", "..", "coding-agent", "src", "security", "egress-firewall.ts"),
+	];
+	for (const candidate of candidates) {
+		if (existsSync(candidate)) {
+			const mod = (await import(pathToFileURL(candidate).href)) as { installEgressFirewall?: () => void };
+			mod.installEgressFirewall?.();
+			return;
+		}
+	}
+	throw new Error("Could not load pignull egress firewall; run `just build` first.");
+}
+
+type OAuthProvider = Provider & { auth: { oauth: NonNullable<Provider["auth"]["oauth"]> } };
 
 const home = process.env.PIGNULL_HOME || join(homedir(), ".pignull");
 const AUTH_FILE = join(home.replace(/^~(?=$|[\\/])/, () => homedir()), "ai", "auth.json");
-const PROVIDERS = [...builtinProviders(), googleAiUltraProviderFromEnv()].filter(
-	(provider): provider is Provider & { auth: { oauth: NonNullable<Provider["auth"]["oauth"]> } } =>
-		provider.id !== "radius" && provider.auth.oauth !== undefined,
-);
+
+async function loadProviders(): Promise<OAuthProvider[]> {
+	const [{ builtinProviders }, { googleAiUltraProviderFromEnv }] = await Promise.all([
+		import("./providers/all.ts"),
+		import("./providers/google-ai-ultra.ts"),
+	]);
+	return [...builtinProviders(), googleAiUltraProviderFromEnv()].filter(
+		(provider): provider is OAuthProvider => provider.id !== "radius" && provider.auth.oauth !== undefined,
+	);
+}
 
 function prompt(rl: ReturnType<typeof createInterface>, question: string): Promise<string> {
 	return new Promise((resolve) => rl.question(question, resolve));
@@ -51,8 +74,8 @@ async function answerPrompt(rl: ReturnType<typeof createInterface>, authPrompt: 
 	return prompt(rl, `${authPrompt.message}${authPrompt.placeholder ? ` (${authPrompt.placeholder})` : ""}: `);
 }
 
-async function login(providerId: string): Promise<void> {
-	const provider = PROVIDERS.find((entry) => entry.id === providerId);
+async function login(providers: OAuthProvider[], providerId: string): Promise<void> {
+	const provider = providers.find((entry) => entry.id === providerId);
 	if (!provider) throw new Error(`Unknown provider: ${providerId}`);
 	const rl = createInterface({ input: process.stdin, output: process.stdout });
 	try {
@@ -90,17 +113,19 @@ async function login(providerId: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+	await installCliEgressFirewall();
+	const providers = await loadProviders();
 	const args = process.argv.slice(2);
 	const command = args[0];
 	if (!command || command === "help" || command === "--help" || command === "-h") {
-		const providerList = PROVIDERS.map((provider) => `  ${provider.id.padEnd(20)} ${provider.name}`).join("\n");
+		const providerList = providers.map((provider) => `  ${provider.id.padEnd(20)} ${provider.name}`).join("\n");
 		console.log(
 			`Usage: pignull-ai <command> [provider]\n\nCommands:\n  login [provider]  Login to an OAuth provider\n  list              List available providers\n\nProviders:\n${providerList}`,
 		);
 		return;
 	}
 	if (command === "list") {
-		for (const provider of PROVIDERS) console.log(`${provider.id.padEnd(20)} ${provider.name}`);
+		for (const provider of providers) console.log(`${provider.id.padEnd(20)} ${provider.name}`);
 		return;
 	}
 	if (command === "login") {
@@ -108,19 +133,19 @@ async function main(): Promise<void> {
 		if (!providerId) {
 			const rl = createInterface({ input: process.stdin, output: process.stdout });
 			try {
-				for (let index = 0; index < PROVIDERS.length; index++) {
-					console.log(`  ${index + 1}. ${PROVIDERS[index].name}`);
+				for (let index = 0; index < providers.length; index++) {
+					console.log(`  ${index + 1}. ${providers[index].name}`);
 				}
-				const index = Number.parseInt(await prompt(rl, `Enter number (1-${PROVIDERS.length}): `), 10) - 1;
-				providerId = PROVIDERS[index]?.id;
+				const index = Number.parseInt(await prompt(rl, `Enter number (1-${providers.length}): `), 10) - 1;
+				providerId = providers[index]?.id;
 			} finally {
 				rl.close();
 			}
 		}
-		if (!providerId || !PROVIDERS.some((provider) => provider.id === providerId)) {
+		if (!providerId || !providers.some((provider) => provider.id === providerId)) {
 			throw new Error(`Unknown provider: ${providerId ?? ""}`);
 		}
-		await login(providerId);
+		await login(providers, providerId);
 		return;
 	}
 	throw new Error(`Unknown command: ${command}`);

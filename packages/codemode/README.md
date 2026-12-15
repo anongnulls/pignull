@@ -4,7 +4,7 @@ Runs model-written JavaScript in a QuickJS VM (compiled to WebAssembly) where th
 
 Scripts use `tools`, `ALL_TOOLS`, `text`, `image`, `exit`, `store`, and `load`, and may start with a `// @options:` line. The coding agent uses it for its built-in `codemode` tool. You can also expose tools from your own application. Only register functions the script should be able to call.
 
-Run `just install` from the repository root to install dependencies, build the workspace and link the CLI. The examples use imports relative to that root. After editing a package, run `just build` to refresh its output.
+Run `just install` from the repository root to install dependencies and build the workspace (set `PIGNULL_BIN_DIR` to link the `pignull` CLI). The examples use imports relative to that root. After editing a package, run `just build` to refresh its output.
 
 The package runs in two kinds of environments. Each has its own sandbox class, but they share one API, one script environment, and one result format:
 

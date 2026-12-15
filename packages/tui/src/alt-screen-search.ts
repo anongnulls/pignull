@@ -202,6 +202,7 @@ export class AltScreenSearchComponent implements Component, Focusable {
 	});
 	private readonly onQueryChange: (query: string) => void;
 	private readonly navigationButtonStyle: (text: string, hovered: boolean) => string;
+	private readonly getMonochrome?: () => "dark" | "light" | undefined;
 	private resultCount = 0;
 	private resultIndex = -1;
 	private previousButtonStart = -1;
@@ -214,9 +215,11 @@ export class AltScreenSearchComponent implements Component, Focusable {
 	constructor(
 		onQueryChange: (query: string) => void,
 		navigationButtonStyle: (text: string, hovered: boolean) => string = (text) => text,
+		getMonochrome?: () => "dark" | "light" | undefined,
 	) {
 		this.onQueryChange = onQueryChange;
 		this.navigationButtonStyle = navigationButtonStyle;
+		this.getMonochrome = getMonochrome;
 	}
 
 	get focused(): boolean {
@@ -316,6 +319,16 @@ export class AltScreenSearchComponent implements Component, Focusable {
 		this.previousButtonEnd = showButtons ? previousStart + visibleWidth(previousButton) : -1;
 		this.nextButtonStart = showButtons ? this.previousButtonEnd + visibleWidth(separator) : -1;
 		this.nextButtonEnd = showButtons ? this.nextButtonStart + visibleWidth(nextButton) : -1;
+
+		const monochrome = this.getMonochrome?.();
+		if (monochrome) {
+			const surfaceBg = monochrome === "dark" ? "\x1b[48;2;13;13;13m" : "\x1b[48;2;245;245;245m";
+			const paintSurface = (line: string): string =>
+				`${surfaceBg}${line.replace(/\x1b\[(?:0|49)m/g, (seq) => `${seq}${surfaceBg}`)}\x1b[49m`;
+			if (safeWidth === 1) return [paintSurface(" "), paintSurface(" "), paintSurface(" ")];
+			const bottomLine = ` ${" ".repeat(leftRuleWidth)}${renderedButtons ? " " : ""}${renderedButtons}${renderedButtons ? " " : ""}${" ".repeat(rightRuleWidth)} `;
+			return [paintSurface(" ".repeat(safeWidth)), paintSurface(` ${content} `), paintSurface(bottomLine)];
+		}
 
 		if (safeWidth === 1) return ["┌", "│", "└"];
 		return [

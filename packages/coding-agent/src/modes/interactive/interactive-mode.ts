@@ -6089,6 +6089,14 @@ export class InteractiveMode {
 				});
 			}
 		}
+		if ((!authType || authType === "api_key") && !options.some((entry) => entry.id === "claude-code")) {
+			options.push({
+				id: "claude-code",
+				name: "Claude Code (native CLI)",
+				authType: "api_key",
+				subscription: false,
+			});
+		}
 		// The sort is stable, so a provider's account option stays above its API key option.
 		return options.sort(compareProviders);
 	}

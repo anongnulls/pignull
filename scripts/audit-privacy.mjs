@@ -376,7 +376,15 @@ export function checkLock(lock, banned, label, workspaces = [], policy = {}) {
 			if (TIER3_BANNED_PACKAGE_RE.test(pkgName)) {
 				errors.push(`Tier-3 banned lockfile package ${label}:${key}`);
 			}
-			if (typeof pkg.license === "string" && pkg.license.trim()) {
+			if (typeof pkg.version === "string" && /^(?:git\+|github:|file:|https?:)/i.test(pkg.version)) {
+				errors.push(`Non-registry dependency spec (${pkg.version}) in ${label}:${key}`);
+			}
+			if (typeof pkg.resolved === "string" && !pkg.resolved.startsWith("https://registry.npmjs.org/")) {
+				errors.push(`Non-registry resolved tarball (${pkg.resolved}) in ${label}:${key}`);
+			}
+			if (typeof pkg.license !== "string" || !pkg.license.trim()) {
+				errors.push(`Missing license in ${label}:${key}`);
+			} else {
 				const tier = classifySpdxLicense(pkg.license);
 				if (tier === "TIER3") {
 					errors.push(`Tier-3 license (${pkg.license}) in ${label}:${key}`);
@@ -501,6 +509,7 @@ const UPSTREAM_BRAND_CHECKS = [
 	{ file: "packages/coding-agent/src/core/tools/bash.ts", forbidden: ["PI_* environment variables"] },
 	{ file: "packages/coding-agent/src/core/tools/powershell.ts", forbidden: ["PI_* environment variables"] },
 	{ file: "packages/coding-agent/src/core/export-html/template.js", forbidden: ["pi-url-params", "pi-share-base-url", "pi-share:v1"] },
+	{ file: "packages/coding-agent/CHANGELOG.md", forbidden: [/\bRadius\b/i, /\bEarendil\b/i, /pi\.dev/i, /\bpi\s+(?:update|auth|--session)\b/i] },
 ];
 
 export function checkRootLicense(raw) {
@@ -557,6 +566,7 @@ export function checkThirdPartyLicenses(raw) {
 		"THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS",
 		"Vercel AI SDK",
 		"Apache-2.0 Section 4(b)",
+		"packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt",
 		"partial-json-parser-js",
 		"packages/schema/src/coerce.ts",
 		"lightningcss",
@@ -671,6 +681,14 @@ export function auditWorkspace() {
 		thirdPartyText = readText("THIRD_PARTY_LICENSES.txt");
 		errors.push(...checkThirdPartyLicenses(thirdPartyText));
 	}
+	if (!regularFile("packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt")) {
+		errors.push("Missing tracked Apache-2.0 license text: packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt");
+	} else {
+		const apacheText = readText("packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt");
+		if (!apacheText.includes("Apache License") || !apacheText.includes("Version 2.0, January 2004")) {
+			errors.push("Tracked packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt is not canonical Apache-2.0 text");
+		}
+	}
 
 	// Auto-discover ALL vendor/ and third_party/ directories and require registration + LICENSE*
 	const allowedVendorSet = new Set(strip.allowedVendorDirs ?? []);
@@ -762,7 +780,7 @@ export function auditWorkspace() {
 		}
 		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 		sourceCount++;
-		if (rel.startsWith("packages/ai/src/auth/oauth/") && rel.endsWith(".ts")) {
+		if (/^packages\/[^/]+\/(?:src|examples)\/.*\.[cm]?[jt]sx?$/.test(rel)) {
 			oauthFiles.push({ rel, text });
 		}
 		if (BIDI.test(text)) errors.push("Unexpected Unicode control: " + rel);
@@ -771,7 +789,7 @@ export function auditWorkspace() {
 		}
 		// Fixture transcripts, test cases and examples contain sample paths and network requests.
 		if (/\/(?:test|examples)\/|\.(?:test|spec)\.[mc]?[jt]sx?$/.test(rel)) continue;
-		const docSample = rel === "packages/coding-agent/CHANGELOG.md" || rel === "packages/coding-agent/docs/rpc-commands.md"
+		const docSample = rel === "packages/coding-agent/docs/rpc-commands.md"
 			? text.replace(/\/(?:Users\/foo|home\/(?:me2|example))\//g, "/home-example/")
 			: text;
 		if (/(?:\/Users\/|\/home\/|\\Users\\)/i.test(docSample) && PERSONAL.test(docSample)) errors.push("Personal path: " + rel);
@@ -827,11 +845,34 @@ export function auditWorkspace() {
 			}
 		}
 	}
+	const distDeletedRules = strip.deletePaths.flatMap((entry) => {
+		const clean = entry.replace(/\/$/, "");
+		const rules = [clean];
+		if (/^packages\/[^/]+\/src\//.test(clean)) {
+			const mapped = clean.replace(/^(packages\/[^/]+)\/src\//, "$1/dist/");
+			rules.push(mapped);
+			if (mapped.endsWith(".ts")) {
+				rules.push(mapped.slice(0, -3) + ".js", mapped.slice(0, -3) + ".d.ts");
+			}
+		}
+		return rules;
+	});
+	const pinnedDigestValues = new Set(Object.values(pinnedDigests));
 	let distCount = 0;
 	for (const name of WORKSPACES) {
 		for (const rel of walk("packages/" + name + "/dist")) {
 			if (BANNED_ARTIFACT_PATH_RE.test(rel)) errors.push("Banned binary or extension in distribution: " + rel);
+			if (distDeletedRules.some((rule) => rel === rule || rel.startsWith(rule + "/"))) {
+				errors.push("Deleted path present in distribution: " + rel);
+			}
 			const bytes = fs.readFileSync(path.join(ROOT, rel));
+			if (TRACKED_BINARY_EXTS.test(rel)) {
+				const isBuiltNativeAddon = /^packages\/tui\/dist\/native\/(?:darwin|linux|win32)-(?:arm64|x64)\/(?:darwin-platform|linux-platform-x11|win32-platform)\.node$/.test(rel);
+				const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+				if (!isBuiltNativeAddon && !pinnedDigestValues.has(digest)) {
+					errors.push(`Unpinned binary asset in distribution: ${rel} (sha256=${digest})`);
+				}
+			}
 			const content = SOURCE.test(rel) ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) : bytes.toString("latin1");
 			if (domains.test(content)) errors.push("Banned domain in distribution: " + rel);
 			if (SOURCE.test(rel)) errors.push(...checkBannedCredentialsAndSourcemaps(content, rel));

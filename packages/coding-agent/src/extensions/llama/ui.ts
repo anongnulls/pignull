@@ -66,11 +66,16 @@ function modelDescription({ model, kind }: LlamaCatalogEntry): string {
 
 function selectTheme(theme: Theme) {
 	return {
-		selectedPrefix: (text: string) => theme.fg("accent", text),
-		selectedText: (text: string) => theme.fg("accent", text),
+		get fillSelectedRow() {
+			return theme.isMonochromeCanvas;
+		},
+		selectedPrefix: (text: string) =>
+			theme.isMonochromeCanvas ? theme.bgInverted("selectedBg", theme.bold(text)) : theme.fg("accent", text),
+		selectedText: (text: string) =>
+			theme.isMonochromeCanvas ? theme.bgInverted("selectedBg", text) : theme.fg("accent", text),
 		description: (text: string) => theme.fg("muted", text),
 		scrollInfo: (text: string) => theme.fg("dim", text),
-		noMatch: (text: string) => theme.fg("warning", text),
+		noMatch: (text: string) => theme.fg(theme.isMonochromeCanvas ? "dim" : "warning", text),
 	};
 }
 

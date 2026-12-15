@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { waitForChildProcess } from "../utils/child-process.ts";
+import { stripAmbientSecrets } from "../utils/shell.ts";
 
 const DEFAULT_EXEC_MAX_BUFFER = Math.min(256 * 1024 * 1024, bufferConstants.MAX_STRING_LENGTH);
 const FORCE_KILL_DELAY_MS = 5000;
@@ -59,6 +60,7 @@ export async function execCommand(
 
 	const proc = spawn(command, args, {
 		cwd,
+		env: stripAmbientSecrets(process.env),
 		shell: false,
 		stdio: ["ignore", "pipe", "pipe"],
 	});

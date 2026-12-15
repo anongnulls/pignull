@@ -97,6 +97,7 @@ const protectedPaths = new Set(
 function removeOnMerge(file) {
 	if (/(^|\/)\.(agents|claude|cursor|cursorrules|codex|opencode|gemini|vscode|zed)(\/|$)/i.test(file)) return true;
 	if (file !== "AGENTS.md" && /(^|\/)(AGENTS|CLAUDE)\.md$/i.test(file)) return true;
+	if (/(^|\/)UPSTREAM_[A-Z0-9_]+\.md$/i.test(file)) return true;
 	if ((file === ".github" || file.startsWith(".github/")) && !protectedPaths.has(file)) return true;
 	return deleted.some((prefix) => file === prefix || file.startsWith(prefix + "/"));
 }
@@ -247,9 +248,12 @@ function sync(argv) {
 	let eOld = "";
 	let eNew = "";
 	let hadBaselineBefore = gitStatus(["cat-file", "-e", baseline]) === 0;
+	let fetchedUpstream = false;
+	let pruned = false;
 
 	try {
 		// Fetch target and baseline ephemerally via FETCH_HEAD without writing any persistent refs or tags.
+		fetchedUpstream = true;
 		git(["fetch", "--no-tags", "--no-recurse-submodules", "upstream", sha ? ref.toLowerCase() : "refs/tags/" + ref]);
 		target = git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"]).trim();
 		requireState(!sha || target === ref.toLowerCase(), "Fetched revision mismatch.");
@@ -300,6 +304,7 @@ function sync(argv) {
 			fs.rmSync(path.join(gitDir, stateFile), { force: true });
 		}
 		git(["gc", "--prune=now", "--quiet"]);
+		pruned = true;
 
 		// Zero-raw-object assertion: ephemeral commits and raw target must be completely unreachable and pruned.
 		for (const [label, obj] of [
@@ -352,6 +357,9 @@ function sync(argv) {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 		for (const stateFile of ["FETCH_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "MERGE_MSG"]) {
 			fs.rmSync(path.join(gitDir, stateFile), { force: true });
+		}
+		if (fetchedUpstream && !pruned) {
+			gitStatus(["gc", "--prune=now", "--quiet"]);
 		}
 	}
 }

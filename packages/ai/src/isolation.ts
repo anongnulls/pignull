@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import {
 	type EnsureIsolatedMacOsKeychainOptions,
@@ -256,6 +256,18 @@ export function buildBareIsolatedEnv(options: BareIsolatedEnvOptions): Record<st
 		}
 		if (options.preserveMacosUser === true && platform === "darwin" && (key === "USER" || key === "LOGNAME")) {
 			env[key] = value;
+		}
+	}
+
+	if (options.preserveMacosUser === true && platform === "darwin" && (!env.USER || !env.LOGNAME)) {
+		try {
+			const username = userInfo().username;
+			if (username) {
+				if (!env.USER) env.USER = username;
+				if (!env.LOGNAME) env.LOGNAME = username;
+			}
+		} catch {
+			// Ignore when OS user info is unavailable.
 		}
 	}
 

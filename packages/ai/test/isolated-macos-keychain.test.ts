@@ -182,7 +182,29 @@ process.exit(1);
 				expect(statSync(paths.keychainPath).ino).toBe(kcInoBefore);
 				expect(readFileSync(paths.passFilePath, "utf8")).toBe(passBefore);
 
-				// 3. Signal termination during unlock-keychain is transient -> must preserve.
+				// 3. Non-auth exit code 36 (errSecInteractionNotAllowed) during unlock-keychain is transient -> must preserve.
+				const interactionDeniedSecurity = join(parent, "interaction-denied-security");
+				writeFileSync(
+					interactionDeniedSecurity,
+					`#!${process.execPath}
+process.stderr.write("security: SecKeychainUnlock: User interaction is not allowed.\\n");
+process.exit(36);
+`,
+					{ mode: 0o700 },
+				);
+				invalidateIsolatedMacOsKeychainCache(home);
+				expect(
+					ensureIsolatedMacOsKeychainSync(home, {
+						platform: "darwin",
+						forceUnlock: true,
+						securityBinary: interactionDeniedSecurity,
+					}),
+				).toBe(false);
+				expect(existsSync(paths.keychainPath)).toBe(true);
+				expect(statSync(paths.keychainPath).ino).toBe(kcInoBefore);
+				expect(readFileSync(paths.passFilePath, "utf8")).toBe(passBefore);
+
+				// 4. Signal termination during unlock-keychain is transient -> must preserve.
 				const signalSecurity = join(parent, "signal-security");
 				writeFileSync(
 					signalSecurity,

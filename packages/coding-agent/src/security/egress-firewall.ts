@@ -169,19 +169,30 @@ function parseIpv6Hextets(host: string): number[] | undefined {
 	return [...left, ...new Array<number>(missing).fill(0), ...right];
 }
 
+function extractIpv4MappedFromIpv6(hextets: number[]): [number, number, number, number] | undefined {
+	for (let i = 0; i < 5; i++) {
+		if (hextets[i] !== 0) return undefined;
+	}
+	if (hextets[5] !== 0xffff) return undefined;
+	const hi = hextets[6]!;
+	const lo = hextets[7]!;
+	return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+}
+
 function extractEmbeddedIpv4FromIpv6(hextets: number[]): [number, number, number, number] | undefined {
+	const mapped = extractIpv4MappedFromIpv6(hextets);
+	if (mapped) return mapped;
 	const isZero = (start: number, end: number) => {
 		for (let i = start; i < end; i++) {
 			if (hextets[i] !== 0) return false;
 		}
 		return true;
 	};
-	// ::ffff:a.b.c.d (IPv4-mapped) or ::ffff:0:a.b.c.d (IPv4-translated) or 64:ff9b::a.b.c.d (NAT64)
-	const isMapped = isZero(0, 5) && hextets[5] === 0xffff;
+	// ::ffff:0:a.b.c.d (IPv4-translated), 64:ff9b::a.b.c.d (NAT64), ::a.b.c.d (deprecated IPv4-compatible)
 	const isTranslated = isZero(0, 4) && hextets[4] === 0xffff && hextets[5] === 0;
 	const isNat64 = hextets[0] === 0x0064 && hextets[1] === 0xff9b && isZero(2, 6);
 	const isCompat = isZero(0, 6) && (hextets[6] !== 0 || (hextets[7] !== 0 && hextets[7] !== 1));
-	if (isMapped || isTranslated || isNat64 || isCompat) {
+	if (isTranslated || isNat64 || isCompat) {
 		const hi = hextets[6]!;
 		const lo = hextets[7]!;
 		return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
@@ -242,8 +253,10 @@ export function isLoopbackHost(rawHost: string): boolean {
 	) {
 		return true;
 	}
-	const embedded = extractEmbeddedIpv4FromIpv6(v6);
-	return embedded ? embedded[0] === 127 : false;
+	// Only canonical IPv4-mapped IPv6 (::ffff:127.0.0.0/104) is loopback; NAT64 (64:ff9b::/96),
+	// IPv4-translated (::ffff:0:0:0/96), and deprecated IPv4-compatible addresses are NOT loopback.
+	const mapped = extractIpv4MappedFromIpv6(v6);
+	return mapped ? mapped[0] === 127 : false;
 }
 
 function isStrictEgressEnabled(): boolean {
@@ -251,8 +264,7 @@ function isStrictEgressEnabled(): boolean {
 	return strict === "1" || strict === "true" || strict === "yes" || strict === "on";
 }
 
-function isHostInStrictAllowlist(host: string): boolean {
-	if (isLoopbackHost(host)) return true;
+function isHostExplicitlyAllowlisted(host: string): boolean {
 	const raw = process.env.PIGNULL_ALLOWED_EGRESS_HOSTS || "";
 	for (const part of raw.split(",")) {
 		const trimmed = part.trim().toLowerCase();
@@ -269,6 +281,48 @@ function isHostInStrictAllowlist(host: string): boolean {
 		}
 	}
 	return false;
+}
+
+function isHostInStrictAllowlist(host: string): boolean {
+	if (isLoopbackHost(host)) return true;
+	return isHostExplicitlyAllowlisted(host);
+}
+
+export function assertResolvedAddressAllowed(
+	layer: string,
+	rawHostname: string | undefined,
+	rawAddress: string,
+): void {
+	const addr = normalizeHost(rawAddress);
+	if (!addr) return;
+	if (isBannedHost(addr)) {
+		throw new PignullEgressBlockedError(layer, addr, "resolved to banned telemetry/updater/relay/metadata host");
+	}
+	if (isStrictEgressEnabled()) {
+		const hostname = rawHostname ? normalizeHost(rawHostname) : "";
+		if (!hostname || !isHostExplicitlyAllowlisted(hostname)) {
+			if (!isHostInStrictAllowlist(addr)) {
+				throw new PignullEgressBlockedError(
+					layer,
+					addr,
+					"resolved address not in PIGNULL_ALLOWED_EGRESS_HOSTS (PIGNULL_STRICT_EGRESS)",
+				);
+			}
+		} else {
+			const v4 = parseIpv4Octets(addr);
+			const v6 = parseIpv6Hextets(addr);
+			const isUnspecifiedOrLinkLocal =
+				(v4 !== undefined && v4[0] === 0) ||
+				(v6 !== undefined && (v6.every((h) => h === 0) || (v6[0]! & 0xffc0) === 0xfe80));
+			if (isUnspecifiedOrLinkLocal && !isHostExplicitlyAllowlisted(addr)) {
+				throw new PignullEgressBlockedError(
+					layer,
+					addr,
+					"resolved to unspecified/link-local address under PIGNULL_STRICT_EGRESS",
+				);
+			}
+		}
+	}
 }
 
 export function isBannedHost(rawHost: string): boolean {
@@ -339,28 +393,44 @@ function extractHostFromHttpArg(arg: unknown): string | undefined {
 type LookupCallback = (err: NodeJS.ErrnoException | null, address?: unknown, family?: number) => void;
 type LookupFn = (hostname: string, options: unknown, callback?: LookupCallback) => void;
 
+function validateResolvedLookupResult(layer: string, hostname: string | undefined, result: unknown): void {
+	if (Array.isArray(result)) {
+		for (const entry of result) {
+			if (entry && typeof entry === "object" && typeof (entry as { address?: unknown }).address === "string") {
+				assertResolvedAddressAllowed(`${layer}.result`, hostname, (entry as { address: string }).address);
+			}
+		}
+	} else if (typeof result === "string") {
+		assertResolvedAddressAllowed(`${layer}.result`, hostname, result);
+	} else if (result && typeof result === "object" && typeof (result as { address?: unknown }).address === "string") {
+		assertResolvedAddressAllowed(`${layer}.result`, hostname, (result as { address: string }).address);
+	}
+}
+
 function wrapCustomLookup(layer: string, lookupFn: LookupFn): LookupFn {
 	return function pignullGuardedLookup(hostname: string, options: unknown, callback?: LookupCallback): void {
-		assertHostAllowed(layer, hostname);
+		if (typeof hostname === "string") {
+			assertHostAllowed(layer, hostname);
+		}
 		const cb: LookupCallback | undefined = typeof options === "function" ? (options as LookupCallback) : callback;
+		if (!cb) {
+			if (typeof options === "function") {
+				lookupFn(hostname, options);
+			} else {
+				lookupFn(hostname, options, callback);
+			}
+			return;
+		}
 		const wrappedCb: LookupCallback = (err, address, family) => {
 			if (!err) {
 				try {
-					if (Array.isArray(address)) {
-						for (const entry of address) {
-							if (entry && typeof entry === "object" && typeof (entry as { address?: unknown }).address === "string") {
-								assertHostAllowed(`${layer}.result`, (entry as { address: string }).address);
-							}
-						}
-					} else if (typeof address === "string") {
-						assertHostAllowed(`${layer}.result`, address);
-					}
+					validateResolvedLookupResult(layer, typeof hostname === "string" ? hostname : undefined, address);
 				} catch (blocked) {
-					cb?.(blocked as NodeJS.ErrnoException);
+					cb(blocked as NodeJS.ErrnoException);
 					return;
 				}
 			}
-			cb?.(err, address, family);
+			cb(err, address, family);
 		};
 		if (typeof options === "function") {
 			lookupFn(hostname, wrappedCb);
@@ -501,7 +571,7 @@ export function installEgressFirewall(): void {
 		return (origH2Connect as (...a: unknown[]) => unknown)(...args);
 	};
 
-	// 4. Guard net.Socket.prototype.connect (including custom opts.lookup!)
+	// 4. Guard net.Socket.prototype.connect (including string port & custom/default opts.lookup!)
 	const origNetConnect = net.Socket.prototype.connect;
 	net.Socket.prototype.connect = function guardedNetConnect(
 		this: net.Socket,
@@ -526,29 +596,40 @@ export function installEgressFirewall(): void {
 			if (typeof opts.lookup === "function") {
 				args[0] = { ...opts, lookup: wrapCustomLookup("net.connect.lookup", opts.lookup) };
 			}
-		} else if (typeof first === "number" && typeof args[1] === "string") {
+		} else if ((typeof first === "number" || typeof first === "string") && typeof args[1] === "string") {
 			host = args[1];
 		}
 		assertHostAllowed("net.connect", host);
 		return (origNetConnect as (...a: unknown[]) => net.Socket).apply(this, args);
 	};
 
-	// 5. Guard tls.connect (including custom opts.lookup!)
+	// 5. Guard tls.connect (including string port & custom/default opts.lookup!)
 	const origTlsConnect = tls.connect.bind(tls);
 	(tls as unknown as { connect: (...args: unknown[]) => unknown }).connect = function guardedTlsConnect(
 		...args: unknown[]
 	) {
 		const first = args[0];
 		let host: string | undefined;
-		if (first && typeof first === "object") {
-			const opts = first as { servername?: string; host?: string; lookup?: LookupFn };
-			host = opts.servername ?? opts.host;
+		const inspectTlsOpts = (idx: number): void => {
+			const candidate = args[idx];
+			if (!candidate || typeof candidate !== "object") return;
+			const opts = candidate as { servername?: string; host?: string; lookup?: LookupFn };
 			if (opts.host) assertHostAllowed("tls.connect", opts.host);
+			if (opts.servername) assertHostAllowed("tls.connect", opts.servername);
+			if (!host) host = opts.servername ?? opts.host;
 			if (typeof opts.lookup === "function") {
-				args[0] = { ...opts, lookup: wrapCustomLookup("tls.connect.lookup", opts.lookup) };
+				args[idx] = { ...opts, lookup: wrapCustomLookup("tls.connect.lookup", opts.lookup) };
 			}
-		} else if (typeof first === "number" && typeof args[1] === "string") {
-			host = args[1];
+		};
+		if (first && typeof first === "object") {
+			inspectTlsOpts(0);
+		} else if (typeof first === "number" || typeof first === "string") {
+			if (typeof args[1] === "string") {
+				host = args[1];
+				inspectTlsOpts(2);
+			} else if (args[1] && typeof args[1] === "object") {
+				inspectTlsOpts(1);
+			}
 		}
 		assertHostAllowed("tls.connect", host);
 		return (origTlsConnect as (...a: unknown[]) => unknown)(...args);
@@ -599,13 +680,9 @@ export function installEgressFirewall(): void {
 	});
 
 	// 7. Guard dns.lookup, dns.lookupService, dns.resolve*, dns.Resolver.prototype, dns.promises.* & dns.promises.Resolver.prototype
-	const origDnsLookup = dns.lookup.bind(dns);
-	(dns as unknown as { lookup: (...args: unknown[]) => unknown }).lookup = function guardedDnsLookup(
-		...args: unknown[]
-	) {
-		if (typeof args[0] === "string") assertHostAllowed("dns.lookup", args[0]);
-		return (origDnsLookup as (...a: unknown[]) => unknown)(...args);
-	};
+	const origDnsLookup = dns.lookup.bind(dns) as unknown as LookupFn;
+	const guardedDnsLookup = wrapCustomLookup("dns.lookup", origDnsLookup);
+	(dns as unknown as { lookup: LookupFn }).lookup = guardedDnsLookup;
 	const origDnsLookupService = dns.lookupService.bind(dns);
 	(dns as unknown as { lookupService: (...args: unknown[]) => unknown }).lookupService =
 		function guardedDnsLookupService(...args: unknown[]) {
@@ -621,8 +698,13 @@ export function installEgressFirewall(): void {
 		(dns.promises as unknown as { lookup: (...args: unknown[]) => unknown }).lookup = function guardedDnsPLookup(
 			...args: unknown[]
 		) {
-			if (typeof args[0] === "string") assertHostAllowed("dns.promises.lookup", args[0]);
-			return (origPLookup as (...a: unknown[]) => unknown)(...args);
+			const hostname = typeof args[0] === "string" ? args[0] : undefined;
+			if (hostname) assertHostAllowed("dns.promises.lookup", hostname);
+			const promise = (origPLookup as (...a: unknown[]) => Promise<unknown>)(...args);
+			return promise.then((result) => {
+				validateResolvedLookupResult("dns.promises.lookup", hostname, result);
+				return result;
+			});
 		};
 		const origPLookupService = dns.promises.lookupService.bind(dns.promises);
 		(dns.promises as unknown as { lookupService: (...args: unknown[]) => unknown }).lookupService =
@@ -642,7 +724,8 @@ export function installEgressFirewall(): void {
 		construct(target, argArray, newTarget) {
 			const filename = argArray[0];
 			const opts = (argArray[1] && typeof argArray[1] === "object" ? argArray[1] : {}) as workerThreads.WorkerOptions;
-			if (opts.eval === true && process.env.PIGNULL_ALLOW_EVAL_WORKERS !== "1") {
+			const isEval = Boolean(opts.eval);
+			if (isEval && process.env.PIGNULL_ALLOW_EVAL_WORKERS !== "1") {
 				throw new PignullEgressBlockedError(
 					"worker_threads.Worker",
 					"<eval>",
@@ -674,10 +757,16 @@ export function installEgressFirewall(): void {
 			}
 			const existingExecArgv = Array.isArray(opts.execArgv) ? [...opts.execArgv] : [...process.execArgv];
 			const importFlag = `--import=${preloadUrl}`;
-			if (!existingExecArgv.includes(importFlag)) {
-				existingExecArgv.push(importFlag);
+			const dashDashIdx = existingExecArgv.indexOf("--");
+			const effectiveExecArgv = dashDashIdx === -1 ? existingExecArgv : existingExecArgv.slice(0, dashDashIdx);
+			if (!effectiveExecArgv.includes(importFlag)) {
+				existingExecArgv.unshift(importFlag);
 			}
-			const patchedArgs = [filename, { ...opts, execArgv: existingExecArgv }];
+			const patchedOpts: workerThreads.WorkerOptions = { ...opts, execArgv: existingExecArgv };
+			if (Object.hasOwn(opts, "eval")) {
+				patchedOpts.eval = isEval;
+			}
+			const patchedArgs = [filename, patchedOpts];
 			return Reflect.construct(target, patchedArgs, newTarget);
 		},
 	});

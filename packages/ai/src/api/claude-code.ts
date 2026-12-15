@@ -1,8 +1,24 @@
-import { buildBareIsolatedEnv, resolveProviderHome } from "../isolation.ts";
+import type * as IsolationModuleType from "../isolation.ts";
 import { CLAUDE_CODE_MODELS } from "../providers/claude-code.ts";
 import type { AssistantMessage, SimpleStreamOptions, StreamFunction, TranscriptContext } from "../types.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { getCurrentTools } from "../utils/transcript.ts";
+
+// Keep node-only dependencies out of the browser provider graph.
+const importNode = (name: string): Promise<unknown> => import(name);
+
+async function loadIsolationModule(): Promise<typeof IsolationModuleType> {
+	const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+	try {
+		return (await importNode(new URL(`../isolation${ext}`, import.meta.url).href)) as typeof IsolationModuleType;
+	} catch (primaryError) {
+		try {
+			return (await importNode(new URL("./claude-isolation.js", import.meta.url).href)) as typeof IsolationModuleType;
+		} catch {
+			throw primaryError;
+		}
+	}
+}
 
 // Only the native client implements these operations. Never replay a native tool call in the host.
 const NATIVE_TOOLS = new Map([
@@ -72,9 +88,10 @@ export interface RunIsolatedClaudeAuthResult {
 // Build a bare allowlisted environment with synthetic HOME/XDG_* and an isolated
 // CLAUDE_CONFIG_DIR under <PIGNULL_HOME>/providers/claude. Preserves USER/LOGNAME
 // only on macOS so Claude CLI's per-CLAUDE_CONFIG_DIR Keychain scoping works.
-export function buildClaudeCodeEnvironment(
+export async function buildClaudeCodeEnvironment(
 	hostEnv: Readonly<Record<string, string | undefined>> = process.env,
-): Record<string, string> {
+): Promise<Record<string, string>> {
+	const { buildBareIsolatedEnv, resolveProviderHome } = await loadIsolationModule();
 	const paths = resolveProviderHome("claude", hostEnv);
 	return buildBareIsolatedEnv({
 		paths,
@@ -98,9 +115,9 @@ export async function runIsolatedClaudeAuth(
 	options?: RunIsolatedClaudeAuthOptions,
 ): Promise<RunIsolatedClaudeAuthResult> {
 	const hostEnv = options?.hostEnv ?? process.env;
+	const { ensureIsolatedMacOsKeychainSync, resolveProviderHome } = await loadIsolationModule();
 	const paths = resolveProviderHome("claude", hostEnv);
-	const env = buildClaudeCodeEnvironment(hostEnv);
-	const { ensureIsolatedMacOsKeychainSync } = await import("../isolated-macos-keychain.ts");
+	const env = await buildClaudeCodeEnvironment(hostEnv);
 	const keychainReady = ensureIsolatedMacOsKeychainSync(env.HOME, { forceUnlock: true, createHomeDir: true });
 	if (process.platform === "darwin" && !keychainReady) {
 		return {
@@ -182,9 +199,6 @@ interface NativeEvent {
 	usage?: Record<string, number>;
 }
 
-// Keep node-only dependencies out of the browser provider graph.
-const importNode = (name: string): Promise<unknown> => import(name);
-
 async function invoke(
 	args: string[],
 	input: string,
@@ -193,9 +207,9 @@ async function invoke(
 ) {
 	const { spawn } = (await importNode("node:child_process")) as typeof import("node:child_process");
 	const { createInterface } = (await importNode("node:readline")) as typeof import("node:readline");
-	const { ensureIsolatedMacOsKeychainSync } = await import("../isolated-macos-keychain.ts");
+	const { ensureIsolatedMacOsKeychainSync } = await loadIsolationModule();
 	signal?.throwIfAborted();
-	const env = buildClaudeCodeEnvironment();
+	const env = await buildClaudeCodeEnvironment();
 	const keychainReady = ensureIsolatedMacOsKeychainSync(env.HOME, { forceUnlock: true, createHomeDir: true });
 	if (process.platform === "darwin" && !keychainReady) {
 		throw new Error("Failed to initialize or unlock isolated macOS keychain for Claude Code.");

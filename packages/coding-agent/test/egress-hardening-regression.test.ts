@@ -4,13 +4,21 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { Worker } from "node:worker_threads";
 import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
 import { afterEach, describe, expect, it } from "vitest";
-import { getAgentDir } from "../src/config.ts";
+import { getAgentDir, getChangelogPath } from "../src/config.ts";
+import { execCommand } from "../src/core/exec.ts";
 import { exportFromFile } from "../src/core/export-html/index.ts";
-import { PignullEgressBlockedError } from "../src/security/egress-firewall.ts";
+import { createLocalBashOperations } from "../src/core/tools/bash.ts";
+import {
+	assertResolvedAddressAllowed,
+	isLoopbackHost,
+	PignullEgressBlockedError,
+} from "../src/security/egress-firewall.ts";
 import { remapAnsiToMonochrome, sanitizeChildAnsiSgr } from "../src/utils/ansi.ts";
+import { getShellEnv } from "../src/utils/shell.ts";
 
 const tempDirs: string[] = [];
 
@@ -24,6 +32,7 @@ afterEach(() => {
 	delete process.env.PIGNULL_STRICT_EGRESS;
 	delete process.env.PIGNULL_ALLOWED_EGRESS_HOSTS;
 	delete process.env.PIGNULL_HOME;
+	delete process.env.PIGNULL_ALLOW_AMBIENT_AUTH;
 	for (const dir of tempDirs.splice(0)) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -55,8 +64,131 @@ describe("pignull egress firewall, host isolation, and monochrome surface regres
 		expect(() => fetch("http://[fe80::1]/")).toThrow(PignullEgressBlockedError);
 		expect(() => fetch("http://0.0.0.0:1/")).toThrow(PignullEgressBlockedError);
 		expect(() => net.connect({ host: "::ffff:1.1.1.1", port: 80 })).toThrow(PignullEgressBlockedError);
+		expect(() => new net.Socket().connect("80" as unknown as number, "1.1.1.1")).toThrow(PignullEgressBlockedError);
+		expect(() => new net.Socket().connect("443" as unknown as number, "169.254.169.254")).toThrow(
+			PignullEgressBlockedError,
+		);
+		expect(() => tls.connect("443" as unknown as number, "1.1.1.1")).toThrow(PignullEgressBlockedError);
 		expect(() => dns.lookup("evil.example", () => {})).toThrow(PignullEgressBlockedError);
 		expect(() => new Worker("fetch('http://1.1.1.1')", { eval: true })).toThrow(PignullEgressBlockedError);
+		expect(() => new Worker("fetch('http://1.1.1.1')", { eval: 1 as unknown as boolean })).toThrow(
+			PignullEgressBlockedError,
+		);
+
+		// NAT64, IPv4-translated, and deprecated IPv4-compatible addresses must never be treated as loopback
+		expect(isLoopbackHost("127.0.0.1")).toBe(true);
+		expect(isLoopbackHost("::1")).toBe(true);
+		expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
+		expect(isLoopbackHost("64:ff9b::127.0.0.1")).toBe(false);
+		expect(isLoopbackHost("::ffff:0:127.0.0.1")).toBe(false);
+		expect(isLoopbackHost("::127.0.0.1")).toBe(false);
+		expect(() => fetch("http://[64:ff9b::127.0.0.1]/")).toThrow(PignullEgressBlockedError);
+		expect(() => fetch("http://[::ffff:0:127.0.0.1]/")).toThrow(PignullEgressBlockedError);
+
+		// Resolved IP validation blocks DNS rebinding to IMDS & non-loopback localhost while permitting allowlisted host IPs
+		expect(() => assertResolvedAddressAllowed("dns.lookup.result", "api.anthropic.com", "169.254.169.254")).toThrow(
+			PignullEgressBlockedError,
+		);
+		expect(() =>
+			assertResolvedAddressAllowed("dns.lookup.result", "api.anthropic.com", "::ffff:169.254.169.254"),
+		).toThrow(PignullEgressBlockedError);
+		expect(() => assertResolvedAddressAllowed("dns.lookup.result", "localhost", "1.1.1.1")).toThrow(
+			PignullEgressBlockedError,
+		);
+		expect(() => assertResolvedAddressAllowed("dns.lookup.result", "api.anthropic.com", "160.79.104.10")).not.toThrow();
+		expect(() => assertResolvedAddressAllowed("dns.lookup.result", "localhost", "127.0.0.1")).not.toThrow();
+	});
+
+	it("enforces worker_threads.Worker firewall preload even with execArgv: ['--']", async () => {
+		const tmp = makeTempDir("pignull-worker-dash-");
+		const workerScript = path.join(tmp, "probe.mjs");
+		fs.writeFileSync(
+			workerScript,
+			`import { parentPort } from "node:worker_threads";
+import net from "node:net";
+try {
+  new net.Socket().connect("443", "169.254.169.254");
+  parentPort.postMessage("BYPASSED");
+} catch (err) {
+  parentPort.postMessage(err?.code ?? "ERR_OTHER");
+}
+`,
+		);
+		const result = await new Promise<string>((resolve, reject) => {
+			const worker = new Worker(workerScript, { execArgv: ["--"] });
+			worker.once("message", (msg) => {
+				void worker.terminate();
+				resolve(String(msg));
+			});
+			worker.once("error", reject);
+		});
+		expect(result).toBe("ERR_PIGNULL_EGRESS_BLOCKED");
+	});
+
+	it("strips ambient host secrets from getShellEnv, bash tool, and execCommand by default while keeping host HOME", async () => {
+		const saved: Record<string, string | undefined> = {
+			OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+			ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+			AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+			GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+			PIGNULL_ALLOW_AMBIENT_AUTH: process.env.PIGNULL_ALLOW_AMBIENT_AUTH,
+		};
+		try {
+			delete process.env.PIGNULL_ALLOW_AMBIENT_AUTH;
+			process.env.OPENAI_API_KEY = "sk-sentinel-shell-openai";
+			process.env.ANTHROPIC_API_KEY = "sk-ant-sentinel-shell";
+			process.env.AWS_SECRET_ACCESS_KEY = "aws-sentinel-shell";
+			process.env.GEMINI_API_KEY = "gemini-sentinel-shell";
+
+			const shellEnv = getShellEnv();
+			expect(shellEnv.HOME).toBe(process.env.HOME);
+			expect(shellEnv.OPENAI_API_KEY).toBeUndefined();
+			expect(shellEnv.ANTHROPIC_API_KEY).toBeUndefined();
+			expect(shellEnv.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+			expect(shellEnv.GEMINI_API_KEY).toBeUndefined();
+
+			let bashOut = "";
+			await createLocalBashOperations().exec(
+				'printf "%s|%s|%s|%s" "$HOME" "${OPENAI_API_KEY:-}" "${ANTHROPIC_API_KEY:-}" "${AWS_SECRET_ACCESS_KEY:-}"',
+				process.cwd(),
+				{
+					onData: (buf) => {
+						bashOut += buf.toString("utf8");
+					},
+				},
+			);
+			expect(bashOut).toBe(`${process.env.HOME ?? ""}|||`);
+
+			const execRes = await execCommand(
+				process.execPath,
+				[
+					"-e",
+					'process.stdout.write([process.env.HOME||"", process.env.OPENAI_API_KEY||"", process.env.AWS_SECRET_ACCESS_KEY||""].join("|"))',
+				],
+				process.cwd(),
+			);
+			expect(execRes.code).toBe(0);
+			expect(execRes.stdout).toBe(`${process.env.HOME ?? ""}||`);
+
+			// Explicit opt-in restores ambient env vars
+			process.env.PIGNULL_ALLOW_AMBIENT_AUTH = "1";
+			expect(getShellEnv().OPENAI_API_KEY).toBe("sk-sentinel-shell-openai");
+		} finally {
+			for (const [k, v] of Object.entries(saved)) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+		}
+	});
+
+	it("keeps shipped CHANGELOG.md free of upstream branding and URLs and styles oauth-page h1 with peak contrast", () => {
+		const changelog = fs.readFileSync(getChangelogPath(), "utf-8");
+		expect(changelog).not.toMatch(/radius|earendil|pi\.dev|\bpi\s+(?:update|auth|--session)/i);
+
+		const html = oauthSuccessHtml("Done");
+		expect(html).toContain("--peak: #FFFFFF;");
+		expect(html).toContain("--peak: #000000;");
+		expect(html).toContain("color: var(--peak);");
 	});
 
 	it("enforces borderless achromatic monochrome across oauth-page and export-html output", async () => {
@@ -101,9 +233,17 @@ describe("pignull egress firewall, host isolation, and monochrome surface regres
 
 		await exportFromFile(sessionPath, outPath);
 		const exported = fs.readFileSync(outPath, "utf-8");
+		expect(exported).toMatch(/<html\b[^>]*\bdata-monochrome\b/);
 		const styleMatch = exported.match(/<style>([\s\S]*?)<\/style>/);
 		expect(styleMatch).not.toBeNull();
-		const css = styleMatch![1]!;
+		const rawCss = styleMatch![1]!;
+		// Strip rules strictly scoped to non-monochrome alternate themes (`html:not([data-monochrome])`).
+		const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, "").replace(/([^{}]+)\{([^{}]*)\}/g, (rule, selectors: string) => {
+			const alternate = selectors
+				.split(",")
+				.every((s) => /^html:not\(\[data-monochrome\]\)(?=\s|[.#:>+~[]|$)/.test(s.trim()));
+			return alternate ? "" : rule;
+		});
 		const nonZeroCssBorders = [
 			...css.matchAll(/(?:^|[;\s{])(border(?:-(?:top|right|bottom|left))?\s*:\s*[^;\n}]+)/gi),
 		]

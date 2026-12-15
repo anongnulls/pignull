@@ -21,6 +21,7 @@ function renderPage(options: { title: string; heading: string; message: string; 
   <title>${title}</title>
   <style>
     :root {
+      --peak: #FFFFFF;
       --text: #EBEBEB;
       --text-dim: #B0B0B0;
       --page-bg: #000000;
@@ -29,6 +30,7 @@ function renderPage(options: { title: string; heading: string; message: string; 
     }
     @media (prefers-color-scheme: light) {
       :root {
+        --peak: #000000;
         --text: #141414;
         --text-dim: #525252;
         --page-bg: #FFFFFF;
@@ -62,7 +64,7 @@ function renderPage(options: { title: string; heading: string; message: string; 
       font-size: 28px;
       line-height: 1.15;
       font-weight: 650;
-      color: var(--text);
+      color: var(--peak);
     }
     p {
       margin: 0;

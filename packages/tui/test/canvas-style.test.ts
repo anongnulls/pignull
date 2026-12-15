@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
+import { AltScreenSearchComponent } from "../src/alt-screen-search.ts";
 import { paintCanvasLine, Text, TuiAltScreen, TuiMainScreen } from "../src/index.ts";
 import { SEGMENT_RESET } from "../src/tui.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -28,6 +29,32 @@ describe("paintCanvasLine", () => {
 	it("paints empty rows across the full width", () => {
 		const painted = paintCanvasLine(SEGMENT_RESET, 10, bg, fg, true);
 		assert.strictEqual(painted, `${bg}${fg}${" ".repeat(10)}\x1b]8;;\x07`);
+	});
+});
+
+describe("AltScreenSearchComponent monochrome framing", () => {
+	it("omits 4-sided box-drawing borders under monochrome dark/light and preserves them for alternate themes", () => {
+		const monoDark = new AltScreenSearchComponent(() => {}, undefined, () => "dark");
+		const darkLines = monoDark.render(40);
+		assert.strictEqual(darkLines.length, 3);
+		for (const line of darkLines) {
+			assert.ok(!/[┌┐└┘│─]/.test(line), `unexpected box-drawing char in monochrome dark search overlay: ${line}`);
+			assert.ok(line.includes("\x1b[48;2;13;13;13m"), "expected #0D0D0D tonal surface fill in dark mode");
+		}
+
+		const monoLight = new AltScreenSearchComponent(() => {}, undefined, () => "light");
+		const lightLines = monoLight.render(40);
+		assert.strictEqual(lightLines.length, 3);
+		for (const line of lightLines) {
+			assert.ok(!/[┌┐└┘│─]/.test(line), `unexpected box-drawing char in monochrome light search overlay: ${line}`);
+			assert.ok(line.includes("\x1b[48;2;245;245;245m"), "expected #F5F5F5 tonal surface fill in light mode");
+		}
+
+		const nonMono = new AltScreenSearchComponent(() => {}, undefined, () => undefined);
+		const altLines = nonMono.render(40);
+		assert.ok(altLines[0]!.startsWith("┌") && altLines[0]!.endsWith("┐"));
+		assert.ok(altLines[1]!.startsWith("│") && altLines[1]!.endsWith("│"));
+		assert.ok(altLines[2]!.startsWith("└") && altLines[2]!.endsWith("┘"));
 	});
 });
 

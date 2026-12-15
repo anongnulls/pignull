@@ -21,11 +21,11 @@ Run `/logout` and select a provider to remove its stored credential. This does n
 
 ## Use an API key from the environment
 
-Set the provider variable in the environment of the process that starts `pignull`. Use a secret manager or CI secret injection. Keep the key out of command history. For example, after supplying `ANTHROPIC_API_KEY`, inspect the result without printing the key.
+By default, `pignull` ignores ambient host API-key environment variables and cloud credential chains so host secrets are not adopted implicitly. To authenticate from environment variables instead of storing credentials with `/login`, set `PIGNULL_ALLOW_AMBIENT_AUTH=1` alongside the provider variable in the environment of the process that starts `pignull`. Use a secret manager or CI secret injection and keep keys out of command history. For example, after supplying `ANTHROPIC_API_KEY`, inspect the result without printing the key:
 
 ```bash
-pignull auth check --provider anthropic --no-refresh
-pignull --list-models anthropic
+PIGNULL_ALLOW_AMBIENT_AUTH=1 pignull auth check --provider anthropic --no-refresh
+PIGNULL_ALLOW_AMBIENT_AUTH=1 pignull --list-models anthropic
 ```
 
 This table covers providers with a single primary API-key variable. Providers that need additional configuration or support ambient credentials are covered under [Provider Specific Config](#provider-specific-config).
@@ -106,7 +106,7 @@ A stored API-key credential can include an `env` object. Its values take priorit
 
 ### OpenRouter
 
-Authenticate with `/login openrouter` or `OPENROUTER_API_KEY`. The CLI uses the bundled catalog without automatically querying a personalized list. A listed model may be unavailable to a key restricted by account policy, region or provider. Check the selected route before sending content.
+Authenticate with `/login openrouter`, or set `PIGNULL_ALLOW_AMBIENT_AUTH=1` with `OPENROUTER_API_KEY`. The CLI uses the bundled catalog without automatically querying a personalized list. A listed model may be unavailable to a key restricted by account policy, region or provider. Check the selected route before sending content.
 
 To route requests through a regional endpoint, set the base URL in [`models.json`](models.md#configure-a-compatible-endpoint):
 
@@ -124,7 +124,7 @@ The provider ID is `azure` (formerly `azure-openai-responses`). Use it as the ke
 
 The `azure` provider serves OpenAI models through the Responses API and Microsoft Foundry models through Chat Completions, such as `azure/deepseek-v4-pro`.
 
-Supply `AZURE_OPENAI_API_KEY` and set either `AZURE_OPENAI_BASE_URL` (for example `https://your-resource.ai.azure.com`) or `AZURE_OPENAI_RESOURCE_NAME` (for example `your-resource`).
+Supply `AZURE_OPENAI_API_KEY` (with `PIGNULL_ALLOW_AMBIENT_AUTH=1`, or store the key with `/login azure`) and set either `AZURE_OPENAI_BASE_URL` (for example `https://your-resource.ai.azure.com`) or `AZURE_OPENAI_RESOURCE_NAME` (for example `your-resource`).
 
 Resource root URLs under `ai.azure.com`, `cognitiveservices.azure.com`, and `openai.azure.com` are normalized to the OpenAI API path.
 
@@ -153,7 +153,7 @@ To use a Foundry model that pignull does not include, add it under `azure` in [`
 
 ### Amazon Bedrock
 
-Select one AWS credential source.
+Set `PIGNULL_ALLOW_AMBIENT_AUTH=1` to enable ambient AWS environment variables or `~/.aws` credential profiles, then select one AWS credential source.
 
 - Select a named profile with `AWS_PROFILE`.
 - Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. For temporary credentials, include `AWS_SESSION_TOKEN`.
@@ -163,7 +163,7 @@ Set `AWS_REGION` or `AWS_DEFAULT_REGION` if the profile or SDK does not supply a
 
 ### Cloudflare AI Gateway
 
-Supply `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID`.
+Supply `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID` (with `PIGNULL_ALLOW_AMBIENT_AUTH=1` when using process environment variables, or store them via `/login cloudflare-ai-gateway`).
 
 The account and gateway IDs can come from the process environment or the credential's `env` object in `auth.json`.
 
@@ -171,7 +171,7 @@ The account and gateway IDs can come from the process environment or the credent
 
 ### Cloudflare Workers AI
 
-Supply `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`.
+Supply `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` (with `PIGNULL_ALLOW_AMBIENT_AUTH=1` when using process environment variables, or store them via `/login cloudflare-workers-ai`).
 
 The account ID can also be stored in the credential's `env` object.
 

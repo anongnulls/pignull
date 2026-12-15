@@ -112,7 +112,11 @@
     "packages/coding-agent/src/core/slash-commands.ts",
     "packages/coding-agent/test/interactive-labels.test.ts",
     "docs/INSTALL.md",
-    "packages/coding-agent/README.md"
+    "packages/coding-agent/README.md",
+    "packages/coding-agent/CHANGELOG.md",
+    "packages/coding-agent/src/modes/diagnostics-stderr.ts",
+    "packages/ai/src/utils/oauth-page.ts",
+    "packages/ai/THIRD_PARTY_NOTICES/APACHE-2.0.txt"
   ],
   "themeOverrides": [
     {
@@ -309,6 +313,41 @@
       "path": "scripts/session-report.mjs",
       "reason": "Match session reports to the current system appearance while keeping chart annotations readable.",
       "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/tui-renderer.ts",
+      "reason": "Use monochrome inverted selection styling when the default monochrome canvas is active.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/core/tools/renderers/edit.ts",
+      "reason": "Render achromatic diff rows and markers under the default monochrome canvas.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/ai/src/utils/oauth-page.ts",
+      "reason": "Render pure achromatic dark/light local OAuth callback HTML pages with zero borders.",
+      "scope": "web-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/interactive/components/provider-brand.ts",
+      "reason": "Keep provider labels strictly achromatic under the default monochrome theme.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/tui/src/alt-screen-search.ts",
+      "reason": "Replace the 4-sided box-drawing search overlay frame with a borderless tonal strip under the default monochrome canvas.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/extensions/llama/ui.ts",
+      "reason": "Use solid inverted selection rows for the /llama selector when the default monochrome canvas is active.",
+      "scope": "tui-theme"
+    },
+    {
+      "path": "packages/coding-agent/src/modes/diagnostics-stderr.ts",
+      "reason": "Format stderr diagnostics in pure monochrome (bold errors, dim warnings/info) with zero chromatic Chalk colors.",
+      "scope": "tui-theme"
     }
   ]
 }

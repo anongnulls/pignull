@@ -97,9 +97,8 @@ When disabled, pignull removes inherited values for these variables so nested pi
 | `PIGNULL_CLAUDE_CODE` | Set to `1` for the [Claude Code provider](subscriptions.md#claude-pro-or-max). Requires a signed-in `claude` client on `PATH`. Strict egress mode blocks this external client |
 | `PIGNULL_GOOGLE_AI_ULTRA_CLIENT_ID`, `PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET` | Approved Google Desktop app OAuth credentials for [Google AI Ultra sign-in and renewal](subscriptions.md#google-ai-ultra-plan) |
 | `PIGNULL_GITHUB_COPILOT_CLIENT_ID` | User-configured GitHub OAuth app client ID required for GitHub Copilot device-code login (fails closed when unset) |
-| `PIGNULL_RADIUS_OAUTH_CLIENT_ID` | User-configured gateway OAuth client ID required for Radius login and token refresh (fails closed when unset) |
 | `PIGNULL_GITLAB_DUO_OAUTH_CLIENT_ID` | User-configured GitLab OAuth application ID required by the `custom-provider-gitlab-duo` example extension (fallback: `GITLAB_DUO_OAUTH_CLIENT_ID`) |
-| `PIGNULL_CODEX_OAUTH_CLIENT_ID`, `PIGNULL_XAI_OAUTH_CLIENT_ID`, `PIGNULL_KIMI_OAUTH_CLIENT_ID`, `PIGNULL_META_OAUTH_CLIENT_ID` | Optional overrides for the default public subscription OAuth client IDs used by OpenAI Codex, xAI, Kimi Code, and Meta |
+| `PIGNULL_OPENAI_CHATGPT_OAUTH_CLIENT_ID`, `PIGNULL_CODEX_OAUTH_CLIENT_ID`, `PIGNULL_XAI_OAUTH_CLIENT_ID`, `PIGNULL_KIMI_OAUTH_CLIENT_ID`, `PIGNULL_META_OAUTH_CLIENT_ID` | Optional overrides for the default public subscription OAuth client IDs used by OpenAI ChatGPT, OpenAI Codex, xAI, Kimi Code, and Meta |
 | `PIGNULL_SEND_SESSION_HEADERS` | Set to `1` to permit optional session affinity headers on compatible provider requests. Prompt cache keys and request correlation IDs are separate |
 | `PIGNULL_STRICT_EGRESS` | Use `1`, `true`, `yes` or `on` to restrict covered Node.js requests to loopback and allowed hosts |
 | `PIGNULL_ALLOWED_EGRESS_HOSTS` | Comma-separated hostnames for strict mode. Prefix a name with `.` or `*.` to include the domain and its subdomains |

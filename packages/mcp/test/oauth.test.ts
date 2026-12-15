@@ -630,13 +630,32 @@ describe("OAuthCallbackServer pages", () => {
 		const socket = createConnection({ host: url.hostname, port: Number(url.port) });
 		try {
 			await once(socket, "connect");
-			socket.write("GET http://[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+			socket.write(`GET http://[ HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n\r\n`);
 			let answer = "";
 			socket.on("data", (chunk: Buffer) => {
 				answer += chunk.toString("utf8");
 			});
 			await once(socket, "end");
 			expect(answer.split("\r\n")[0]).toBe("HTTP/1.1 400 Bad Request");
+		} finally {
+			socket.destroy();
+			await callback.close();
+		}
+	});
+
+	it("rejects non-loopback Host headers with 403", async () => {
+		const callback = await OAuthCallbackServer.listen();
+		const url = new URL(callback.redirectUrl);
+		const socket = createConnection({ host: url.hostname, port: Number(url.port) });
+		try {
+			await once(socket, "connect");
+			socket.write("GET /callback?code=abc&state=s1 HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n");
+			let answer = "";
+			socket.on("data", (chunk: Buffer) => {
+				answer += chunk.toString("utf8");
+			});
+			await once(socket, "end");
+			expect(answer.split("\r\n")[0]).toBe("HTTP/1.1 403 Forbidden");
 		} finally {
 			socket.destroy();
 			await callback.close();

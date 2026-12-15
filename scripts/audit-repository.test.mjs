@@ -57,7 +57,7 @@ test("paths are relative to the source root", () => {
 test("detects unlisted workflows, hidden editor config and nested instructions", () => {
   const valid = ["AGENTS.md", ".github/workflows/ci.yml"];
   validateFiles(valid, metadata[1]);
-  for (const file of [".github/workflows/other.yaml", "src/.vscode/settings.json", "deep/path/AGENTS.md"]) {
+  for (const file of [".github/workflows/other.yaml", "src/.vscode/settings.json", "deep/path/AGENTS.md", "UPSTREAM_NOTES.md"]) {
     assert.throws(() => validateFiles([...valid, file], metadata[1]), /Repository audit/);
   }
 });
@@ -236,6 +236,21 @@ test("enforces SPDX license tiers, devOnlyLockfileAllowlist, vendor discovery, a
   gplLock.packages["node_modules/bad-pkg"] = { version: "1.0.0", dev: true, license: "GPL-3.0-only" };
   assert.ok(
     checkLock(gplLock, new Set(), "package-lock.json", ["app"], { devOnlyLockfileAllowlist: ["*"] }).length > 0,
+  );
+  const missingLicenseLock = structuredClone(lock);
+  missingLicenseLock.packages["node_modules/unlicensed-pkg"] = { version: "1.0.0", dev: true };
+  assert.ok(
+    checkLock(missingLicenseLock, new Set(), "package-lock.json", ["app"], { devOnlyLockfileAllowlist: ["lightningcss-*"] }).length > 0,
+  );
+  const gitSpecLock = structuredClone(lock);
+  gitSpecLock.packages["node_modules/git-pkg"] = {
+    version: "git+https://example.invalid/repo.git",
+    resolved: "https://example.invalid/repo.tgz",
+    dev: true,
+    license: "MIT",
+  };
+  assert.ok(
+    checkLock(gitSpecLock, new Set(), "package-lock.json", ["app"], { devOnlyLockfileAllowlist: ["lightningcss-*"] }).length > 0,
   );
 
   assert.deepEqual(

@@ -80,6 +80,18 @@ function authorizationResultFromManualInput(input: string, expectedState: string
 	return authorizationResultFromCallback(url, expectedState);
 }
 
+function isLoopbackHostHeader(raw: string | undefined): boolean {
+	if (typeof raw !== "string") return false;
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) return false;
+	if (trimmed.startsWith("[")) {
+		const match = /^\[([^\]]+)\](?::(\d+))?$/.exec(trimmed);
+		return match !== null && match[1] === "::1";
+	}
+	const match = /^([^:\s]+)(?::(\d+))?$/.exec(trimmed);
+	return match !== null && (match[1] === "localhost" || match[1] === "127.0.0.1");
+}
+
 function sendHtml(response: ServerResponse, status: number, body: string): void {
 	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
 	response.end(body);
@@ -96,9 +108,26 @@ function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 
 		const server = createServer((request, response) => {
 			try {
-				const url = new URL(request.url || "", REDIRECT_URI);
+				if (!isLoopbackHostHeader(request.headers.host)) {
+					sendHtml(response, 403, oauthErrorHtml("Forbidden host header."));
+					return;
+				}
+				const rawUrl = request.url || "";
+				if (!URL.canParse(rawUrl, REDIRECT_URI)) {
+					sendHtml(response, 400, oauthErrorHtml("Malformed callback URL."));
+					return;
+				}
+				const url = new URL(rawUrl, REDIRECT_URI);
 				if (url.pathname !== CALLBACK_PATH) {
 					sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
+					return;
+				}
+
+				// Verify OAuth state BEFORE handling error parameters so unauthenticated requests
+				// cannot abort an in-flight sign-in flow.
+				const state = url.searchParams.get("state");
+				if (!state || state !== expectedState) {
+					sendHtml(response, 400, oauthErrorHtml("State mismatch."));
 					return;
 				}
 

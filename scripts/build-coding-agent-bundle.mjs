@@ -211,6 +211,7 @@ if (dirname(bedrockLoaderOutput) !== dirname(oauthLoaderOutput)) {
 // worker URL, so the main bundle cannot follow them. Emit one self-contained
 // file per implementation beside the code that resolves it.
 const lazyEntryPoints = {
+	"claude-isolation": join(aiDistDir, "isolation.js"),
 	"codemode-preload": join(codingAgentDistDir, "security", "egress-firewall.js"),
 	"bedrock-converse-stream": join(aiDistDir, "api", "bedrock-converse-stream.js"),
 	"github-copilot": join(aiDistDir, "auth", "oauth", "github-copilot.js"),
@@ -263,7 +264,7 @@ writeFileSync(join(bundleDir, "cli.js"), cliLauncher);
 chmodSync(join(bundleDir, "cli.js"), 0o755);
 chmodSync(join(bundleDir, "rpc-entry.js"), 0o755);
 
-for (const notice of ["LICENSE", "THIRD_PARTY_LICENSES.txt"]) {
+for (const notice of ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"]) {
 	const source = join(repoRoot, notice);
 	if (!existsSync(source)) {
 		throw new Error(`Required notice file is missing: ${notice}`);

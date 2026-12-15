@@ -551,6 +551,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const component = new AltScreenSearchComponent(
 			(query) => this.updateSearchQuery(query),
 			this.searchNavigationButtonStyle,
+			() => this.getCanvasStyle()?.monochrome,
 		);
 		const search: ActiveSearch = {
 			component,

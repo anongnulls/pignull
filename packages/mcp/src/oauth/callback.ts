@@ -66,7 +66,9 @@ export class OAuthCallbackServer {
 		const redirectHost = options.redirectHost ?? host;
 		const path = options.path ?? "/callback";
 		let instance: OAuthCallbackServer | undefined;
-		const server = createServer((request, response) => instance?.handle(request.url ?? "/", response));
+		const server = createServer((request, response) =>
+			instance?.handle(request.url ?? "/", request.headers.host, response),
+		);
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);
 			server.listen(options.port ?? 0, host, () => {
@@ -127,7 +129,23 @@ export class OAuthCallbackServer {
 		}
 	}
 
-	private handle(rawUrl: string, response: ServerResponse): void {
+	private isLoopbackHostHeader(raw: string | undefined): boolean {
+		if (typeof raw !== "string") return false;
+		const trimmed = raw.trim().toLowerCase();
+		if (!trimmed) return false;
+		if (trimmed.startsWith("[")) {
+			const match = /^\[([^\]]+)\](?::(\d+))?$/.exec(trimmed);
+			return match !== null && match[1] === "::1";
+		}
+		const match = /^([^:\s]+)(?::(\d+))?$/.exec(trimmed);
+		return match !== null && (match[1] === "localhost" || match[1] === "127.0.0.1");
+	}
+
+	private handle(rawUrl: string, hostHeader: string | undefined, response: ServerResponse): void {
+		if (!this.isLoopbackHostHeader(hostHeader)) {
+			this.reply(response, 403, { ok: false, message: "Forbidden host" });
+			return;
+		}
 		// Any local process can send a request target `URL` refuses; it must not throw out of the server's handler.
 		if (!URL.canParse(rawUrl, this.redirectUrl)) {
 			this.reply(response, 400, { ok: false, message: "Bad request" });

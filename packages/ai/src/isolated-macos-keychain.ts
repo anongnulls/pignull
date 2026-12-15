@@ -26,6 +26,20 @@ const KEYCHAIN_COMMAND_TIMEOUT_MS = 5_000;
 const PASS_HEX_PATTERN = /^[0-9a-f]{32,128}$/u;
 const CONTROL_CHAR_PATTERN = /[\r\n\0]/u;
 const FORBIDDEN_ROOTS = ["/", "/System", "/Library", "/Users", "/private"];
+// macOS `/usr/bin/security` exit code 51 is errSecAuthFailed (-25293).
+// Corrupt DBs return -25295 (errSecInvalidKeychain, exit 49) with diagnostic text on stderr.
+// Other non-zero exits (e.g. 36 errSecInteractionNotAllowed, 49 generic errSecNotAvailable,
+// sandbox/securityd denial) are transient and MUST NOT wipe an existing valid keychain.
+const AUTH_FAILED_EXIT_CODE = 51;
+const AUTH_OR_CORRUPT_STDERR_RE =
+	/(?:errSecAuthFailed|-25293|passphrase you entered is not correct|errSecInvalidKeychain|-25295|not a valid keychain|invalid keychain|CSSMERR_DL_DATABASE_CORRUPT|CSSMERR_DL_INVALID_DB_HANDLE)/i;
+
+function isUnlockAuthOrCorrupt(status: number | null, stderr: string | undefined): boolean {
+	if (status === AUTH_FAILED_EXIT_CODE) {
+		return true;
+	}
+	return typeof stderr === "string" && AUTH_OR_CORRUPT_STDERR_RE.test(stderr);
+}
 
 const configuredKeychains = new Map<string, number>();
 
@@ -109,22 +123,30 @@ function pathExistsNoFollow(targetPath: string): boolean {
 
 function collectForbiddenHostHomes(): {
 	readonly paths: ReadonlySet<string>;
+	readonly logicalHomes: ReadonlySet<string>;
 	readonly inodes: ReadonlySet<string>;
 } {
 	const paths = new Set<string>();
+	const logicalHomes = new Set<string>();
 	const inodes = new Set<string>();
-	const candidates: Array<string | undefined> = [...FORBIDDEN_ROOTS];
+	const hostHomeCandidates: Array<string | undefined> = [];
 	try {
-		candidates.push(homedir());
+		hostHomeCandidates.push(homedir());
 	} catch {
 		// Ignore when unavailable.
 	}
 	try {
-		candidates.push(userInfo().homedir);
+		hostHomeCandidates.push(userInfo().homedir);
 	} catch {
 		// Ignore when unavailable.
 	}
-	candidates.push(process.env.HOME);
+	hostHomeCandidates.push(process.env.HOME);
+	for (const candidate of hostHomeCandidates) {
+		const trimmed = candidate?.trim();
+		if (!trimmed) continue;
+		logicalHomes.add(normalizePathCase(resolve(trimmed)));
+	}
+	const candidates: Array<string | undefined> = [...FORBIDDEN_ROOTS, ...hostHomeCandidates];
 	for (const candidate of candidates) {
 		const trimmed = candidate?.trim();
 		if (!trimmed) continue;
@@ -135,7 +157,7 @@ function collectForbiddenHostHomes(): {
 		const inode = statInodeKey(canonical);
 		if (inode !== null) inodes.add(inode);
 	}
-	return { paths, inodes };
+	return { paths, logicalHomes, inodes };
 }
 
 function isForbiddenTargetHome(candidatePath: string): boolean {
@@ -162,8 +184,12 @@ function hasUnsafeSymlinkAncestor(targetPath: string): boolean {
 		try {
 			const stat = lstatSync(current);
 			if (stat.isSymbolicLink()) {
-				// Reject if target itself is a symlink, or if an ancestor symlink redirects into a forbidden home/root.
+				// Reject if target itself is a symlink.
 				if (i === segments.length - 1) return true;
+				// Allow traversing the user's own logical $HOME when $HOME itself is a symlink
+				// (e.g. /Users/<name> -> /Volumes/...), while still rejecting any other ancestor
+				// symlink that redirects into a forbidden host home or system root.
+				if (forbidden.logicalHomes.has(normalizePathCase(current))) continue;
 				const linkReal = realPathOrResolve(current);
 				if (forbidden.paths.has(normalizePathCase(linkReal))) return true;
 				const linkInode = statInodeKey(linkReal);
@@ -359,7 +385,7 @@ function unlockAndConfigureKeychain(
 		return "transient_error";
 	}
 	if (unlockResult.status !== 0) {
-		return "auth_or_corrupt";
+		return isUnlockAuthOrCorrupt(unlockResult.status, unlockResult.stderr) ? "auth_or_corrupt" : "transient_error";
 	}
 
 	if (!skipConfigure) {

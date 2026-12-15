@@ -7,7 +7,7 @@ Build and validate schemas for drafts 2020-12 and 7. The validator compiles a sc
 - Schemas can be frozen. The validator leaves them unchanged.
 - Import the format checks separately when needed.
 
-Run `just install` from the repository root to install dependencies, build the workspace and link the CLI. The examples use imports relative to that root. After editing a package, run `just build` to refresh its output.
+Run `just install` from the repository root to install dependencies and build the workspace (set `PIGNULL_BIN_DIR` to link the `pignull` CLI). The examples use imports relative to that root. After editing a package, run `just build` to refresh its output.
 
 ## Usage
 

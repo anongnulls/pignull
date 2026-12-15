@@ -81,6 +81,7 @@ node packages/coding-agent/dist/bundle/cli.js --mode json -p "Summarize README.m
 
 Key environment variables:
 - `PIGNULL_HOME` — profile directory override (default: `~/.pignull`). Use a disposable directory for tests.
+- `PIGNULL_ALLOW_AMBIENT_AUTH=1` — opts in to ambient host provider env vars, AWS/gcloud credential chains, and host Hugging Face token files (off by default).
 - `PIGNULL_STRICT_EGRESS=1` — enables strict allowlist egress filtering on covered Node.js APIs.
 - `PIGNULL_ALLOWED_EGRESS_HOSTS` — comma-separated hostnames or suffixes permitted in strict mode.
 - `ERR_PIGNULL_EGRESS_BLOCKED` — error code raised when the egress guard rejects a destination.

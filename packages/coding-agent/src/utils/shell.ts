@@ -1,5 +1,6 @@
 import { accessSync, constants } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
+import { isAmbientAuthAllowed } from "@earendil-works/pi-ai/isolation";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
 
@@ -227,16 +228,116 @@ export function getPowerShellConfig(): ShellConfig {
 	return { shell, args: [...POWERSHELL_ARGS] };
 }
 
+const AMBIENT_SECRET_EXACT_KEYS = new Set([
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_OAUTH_TOKEN",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+	"CLAUDE_API_KEY",
+	"OPENAI_API_KEY",
+	"OPENAI_ORG_ID",
+	"OPENAI_PROJECT_ID",
+	"OPENAI_ADMIN_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_API_KEY",
+	"GOOGLE_GENERATIVE_AI_API_KEY",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_CLOUD_LOCATION",
+	"GOOGLE_CLOUD_API_KEY",
+	"CLOUDSDK_AUTH_ACCESS_TOKEN",
+	"CURSOR_API_KEY",
+	"COPILOT_GITHUB_TOKEN",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"HF_TOKEN",
+	"HUGGING_FACE_HUB_TOKEN",
+	"HUGGINGFACE_HUB_TOKEN",
+	"OPENROUTER_API_KEY",
+	"XAI_API_KEY",
+	"GROQ_API_KEY",
+	"CEREBRAS_API_KEY",
+	"MISTRAL_API_KEY",
+	"DEEPSEEK_API_KEY",
+	"TOGETHER_API_KEY",
+	"FIREWORKS_API_KEY",
+	"PERPLEXITY_API_KEY",
+	"REPLICATE_API_TOKEN",
+	"COHERE_API_KEY",
+	"AI21_API_KEY",
+	"MOONSHOT_API_KEY",
+	"KIMI_API_KEY",
+	"MINIMAX_API_KEY",
+	"MINIMAX_CN_API_KEY",
+	"ZAI_API_KEY",
+	"DASHSCOPE_API_KEY",
+	"QWEN_API_KEY",
+	"BAILIAN_API_KEY",
+	"VERCEL_AI_GATEWAY_API_KEY",
+	"AI_GATEWAY_API_KEY",
+	"CLOUDFLARE_API_TOKEN",
+	"CLOUDFLARE_ACCOUNT_ID",
+	"CF_AIG_TOKEN",
+	"POE_API_KEY",
+	"OPENCODE_API_KEY",
+	"VENICE_API_KEY",
+	"CHUTES_API_KEY",
+	"NVIDIA_API_KEY",
+	"SYNTHETIC_API_KEY",
+	"HYPERBOLIC_API_KEY",
+	"SAMBANOVA_API_KEY",
+	"NEBIUS_API_KEY",
+	"DEEPINFRA_API_KEY",
+	"BASETEN_API_KEY",
+	"FEATHERLESS_API_KEY",
+	"NOVITA_API_KEY",
+	"SILICONFLOW_API_KEY",
+	"STEPFUN_API_KEY",
+	"VOLCENGINE_API_KEY",
+	"ARK_API_KEY",
+	"ZHIPU_API_KEY",
+	"LONGCAT_API_KEY",
+	"RADIANT_API_KEY",
+	"RADIUS_API_KEY",
+]);
+
+const AMBIENT_SECRET_PREFIXES = ["AWS_", "AZURE_", "VERTEX_", "BEDROCK_"] as const;
+
+function isAmbientSecretEnvKey(key: string): boolean {
+	const upper = key.toUpperCase();
+	if (AMBIENT_SECRET_EXACT_KEYS.has(upper)) return true;
+	return AMBIENT_SECRET_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+
+/**
+ * Strip ambient host provider API keys and cloud secrets from a shell/command
+ * environment while preserving real host `HOME` and normal dev workflow vars.
+ * Honors ambient secrets only when `PIGNULL_ALLOW_AMBIENT_AUTH` is truthy.
+ */
+export function stripAmbientSecrets(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	if (isAmbientAuthAllowed(sourceEnv)) {
+		return { ...sourceEnv };
+	}
+	const filtered: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(sourceEnv)) {
+		if (!isAmbientSecretEnvKey(key)) {
+			filtered[key] = value;
+		}
+	}
+	return filtered;
+}
+
 export function getShellEnv(): NodeJS.ProcessEnv {
 	const binDir = getBinDir();
-	const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-	const currentPath = process.env[pathKey] ?? "";
+	const baseEnv = stripAmbientSecrets(process.env);
+	const pathKey = Object.keys(baseEnv).find((key) => key.toLowerCase() === "path") ?? "PATH";
+	const currentPath = baseEnv[pathKey] ?? "";
 	const pathEntries = currentPath.split(delimiter).filter(Boolean);
 	const hasBinDir = pathEntries.includes(binDir);
 	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
 
 	return {
-		...process.env,
+		...baseEnv,
 		[pathKey]: updatedPath,
 	};
 }

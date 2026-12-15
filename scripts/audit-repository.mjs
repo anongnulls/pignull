@@ -274,6 +274,7 @@ export function validateFiles(files, strip) {
     if (file !== "AGENTS.md") {
       requireThat(!/(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i.test(file), "unexpected instruction file " + file);
     }
+    requireThat(!/(?:^|\/)UPSTREAM_[A-Z0-9_]+\.md$/i.test(file), "unexpected upstream maintainer document " + file);
     requireThat(!/(?:^|\/)\.(?:agents|claude|cursor|cursorrules|codex|opencode|gemini|vscode|zed)(?:\/|$)/i.test(file),
       "unexpected editor configuration " + file);
     requireThat(!file.startsWith(".github/") || strip.preserveWorkflows.includes(file),

@@ -206,4 +206,6 @@ test("invalid inputs, missing tags and baseline-equal commits stop without chang
 		assert.equal(f.git("status", "--porcelain"), "");
 		assert.equal(f.git("rev-parse", "HEAD"), f.head);
 	}
+	// Even when sync aborts after fetching (e.g. --sha baseline), finally must prune raw upstream objects.
+	assert.notEqual(f.gitStatus("cat-file", "-e", f.baseline), 0);
 });
