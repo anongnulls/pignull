@@ -109,7 +109,7 @@ export async function buildClaudeCodeEnvironment(
 ): Promise<Record<string, string>> {
 	const { buildBareIsolatedEnv, resolveProviderHome } = await loadIsolationModule();
 	const paths = resolveProviderHome("claude", hostEnv);
-	return buildBareIsolatedEnv({
+	const env = buildBareIsolatedEnv({
 		paths,
 		hostEnv,
 		preserveMacosUser: true,
@@ -122,6 +122,13 @@ export async function buildClaudeCodeEnvironment(
 			DO_NOT_TRACK: "1",
 		},
 	});
+	// Claude scopes macOS credentials to the literal config path. Resolve parent
+	// aliases only after buildBareIsolatedEnv has rejected linked profile directories.
+	if (process.platform === "darwin") {
+		const { realpathSync } = (await importNode("node:fs")) as typeof import("node:fs");
+		env.CLAUDE_CONFIG_DIR = realpathSync(paths.root);
+	}
+	return env;
 }
 
 /**

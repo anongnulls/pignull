@@ -61,7 +61,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const expectedRoot = ${JSON.stringify(join(pignullHome, "providers", "claude"))};
-assert.equal(process.env.CLAUDE_CONFIG_DIR, expectedRoot);
+assert.equal(process.env.CLAUDE_CONFIG_DIR, process.platform === "darwin" ? fs.realpathSync(expectedRoot) : expectedRoot);
 assert.equal(process.env.HOME, path.join(expectedRoot, "home"));
 assert.equal(process.env.USERPROFILE, path.join(expectedRoot, "home"));
 assert.equal(process.env.XDG_CONFIG_HOME, path.join(expectedRoot, "xdg", "config"));
@@ -171,7 +171,9 @@ else if (prompt === "client failure") {
 		expect(next.content).toEqual([{ type: "text", text: "second" }]);
 		expect(next.responseId).toBe(nextSession);
 		if (process.platform === "darwin") {
-			const kcPaths = resolveIsolatedMacOsKeychainPaths(realpathSync(join(pignullHome, "providers", "claude", "home")));
+			const kcPaths = resolveIsolatedMacOsKeychainPaths(
+				realpathSync(join(pignullHome, "providers", "claude", "home")),
+			);
 			expect(existsSync(kcPaths.keychainPath)).toBe(true);
 			expect(existsSync(kcPaths.passFilePath)).toBe(true);
 			expect(existsSync(kcPaths.securityPlistPath)).toBe(true);
@@ -251,7 +253,8 @@ fs.writeFileSync(${JSON.stringify(authDumpPath)}, JSON.stringify({
 		const dump = JSON.parse(readFileSync(authDumpPath, "utf8")) as Record<string, unknown>;
 		expect(dump.args).toEqual(["auth", "login"]);
 		expect(realpathSync(dump.cwd as string)).toBe(realpathSync(join(pignullHome, "providers", "claude", "home")));
-		expect(dump.CLAUDE_CONFIG_DIR).toBe(join(pignullHome, "providers", "claude"));
+		const root = join(pignullHome, "providers", "claude");
+		expect(dump.CLAUDE_CONFIG_DIR).toBe(process.platform === "darwin" ? realpathSync(root) : root);
 		expect(dump.HOME).toBe(join(pignullHome, "providers", "claude", "home"));
 		expect(dump.XDG_CONFIG_HOME).toBe(join(pignullHome, "providers", "claude", "xdg", "config"));
 		expect(dump.CARGO_HOME).toBeUndefined();
@@ -266,6 +269,44 @@ fs.writeFileSync(${JSON.stringify(authDumpPath)}, JSON.stringify({
 			expect(existsSync(kcPaths.securityPlistPath)).toBe(true);
 		}
 	});
+
+	it.skipIf(process.platform !== "darwin")(
+		"uses one native login across parent aliases while rejecting linked profiles",
+		async () => {
+			const alias = join(directory, "parent-alias");
+			symlinkSync(directory, alias);
+			const aliasHome = join(alias, "pignull-home");
+			vi.stubEnv("PIGNULL_CLAUDE_CODE", undefined);
+			writeFileSync(
+				join(directory, "claude"),
+				`#!${process.execPath}
+const fs = require("node:fs");
+const root = process.env.CLAUDE_CONFIG_DIR;
+const state = require("node:path").join(root, "mock-profile");
+if (process.argv[3] === "login") fs.writeFileSync(state, root);
+else if (fs.readFileSync(state, "utf8") !== root) process.exit(1);
+else if (process.argv[2] === "--print") {
+	fs.readFileSync(0);
+	console.log(JSON.stringify({type:"result", subtype:"success", result:"ok"}));
+}
+`,
+				{ mode: 0o700 },
+			);
+			expect((await runIsolatedClaudeAuth("login", { stdio: "ignore" })).status).toBe(0);
+			vi.stubEnv("PIGNULL_HOME", aliasHome);
+			expect((await runIsolatedClaudeAuth("status", { stdio: "ignore" })).status).toBe(0);
+			const models = builtinModels();
+			expect(await models.getAvailable("claude-code")).toHaveLength(3);
+			const result = await models.streamSimple(models.getModel("claude-code", "sonnet")!, request).result();
+			expect(result.stopReason).toBe("stop");
+			expect((await runIsolatedClaudeAuth("logout", { stdio: "ignore" })).status).toBe(0);
+			vi.stubEnv("PIGNULL_HOME", pignullHome);
+			expect(await builtinModels().getAvailable("claude-code")).toEqual([]);
+			const linked = join(directory, "linked-profile");
+			symlinkSync(pignullHome, linked);
+			await expect(buildClaudeCodeEnvironment({ PIGNULL_HOME: linked })).rejects.toThrow("symlink");
+		},
+	);
 
 	it.skipIf(process.platform !== "darwin")(
 		"fails closed without spawning claude when isolated macOS keychain initialization fails",

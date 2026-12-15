@@ -1290,7 +1290,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 					const pignullHome = process.env.PIGNULL_HOME;
 					const expectedClaudeRoot = path.join(pignullHome, "providers", "claude");
 					const claudeEnv = await buildClaudeCodeEnvironment();
-					assert.equal(claudeEnv.CLAUDE_CONFIG_DIR, expectedClaudeRoot);
+					const configDir = process.platform === "darwin" ? fs.realpathSync(expectedClaudeRoot) : expectedClaudeRoot;
+					assert.equal(claudeEnv.CLAUDE_CONFIG_DIR, configDir);
 					assert.equal(claudeEnv.HOME, path.join(expectedClaudeRoot, "home"));
 					assert.equal(claudeEnv.XDG_CONFIG_HOME, path.join(expectedClaudeRoot, "xdg", "config"));
 					for (const key of forbiddenKeys) {
@@ -1314,7 +1315,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 						.result();
 					assert.equal(claudeRes.stopReason, "stop", "mock claude-code failed: " + claudeRes.errorMessage);
 					const spawnedClaudeEnv = JSON.parse(claudeRes.content[0].text);
-					assert.equal(spawnedClaudeEnv.CLAUDE_CONFIG_DIR, expectedClaudeRoot);
+					assert.equal(spawnedClaudeEnv.CLAUDE_CONFIG_DIR, configDir);
 					assert.equal(spawnedClaudeEnv.HOME, path.join(expectedClaudeRoot, "home"));
 					assert.equal(spawnedClaudeEnv.XDG_DATA_HOME, path.join(expectedClaudeRoot, "xdg", "data"));
 					for (const key of forbiddenKeys) {

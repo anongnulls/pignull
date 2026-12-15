@@ -31,6 +31,8 @@ test("manifests agree on the upstream and declare complete rules", () => {
     ([, strip]) => { strip.upstreamBaselineTag += "-old"; },
     ([, strip]) => { strip.bannedDependencies.js = []; },
     ([, strip]) => { delete strip.bannedDomains; },
+    ([, strip]) => { delete strip.requiredDistNotices; },
+    ([, strip]) => { strip.requiredDistNotices.push("packages/other/dist/LICENSE"); },
     ([, strip]) => { strip.bannedDependencies.extra = []; },
     ([, strip]) => { strip.extra = true; },
     ([, strip]) => { strip.pinnedBinaryDigests = { "bin.wasm": "not-a-sha" }; },
@@ -109,6 +111,7 @@ test("check must run the full build and both verification recipes", () => {
 import {
   checkBannedCredentialsAndSourcemaps,
   checkDependencies,
+  checkDistNotices,
   checkLock,
   checkOAuthClientIds,
   checkPalette,
@@ -135,6 +138,26 @@ test("requires populated npm workspace records and checks aliases and installed 
   lock.packages["node_modules/alias"] = { name };
   assert.ok(check(lock).length);
   assert.ok(checkDependencies({ dependencies: { alias: "npm:" + name + "@2" } }, banned, "nested").length);
+});
+
+test("each workspace and the CLI bundle require exact copies of the three root notices", () => {
+  const packages = ["agent", "ai", "codemode", "coding-agent", "mcp", "schema", "telemetry", "tui"];
+  const roots = [...packages.map((name) => "packages/" + name + "/dist"), "packages/coding-agent/dist/bundle"];
+  const read = (file) => Buffer.from(file.split("/").at(-1));
+  assert.deepEqual(checkDistNotices(read), []);
+  for (const root of roots) {
+    for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"]) {
+      const file = root + "/" + name;
+      const inputs = structuredClone(metadata);
+      inputs[1].requiredDistNotices = inputs[1].requiredDistNotices.filter((entry) => entry !== file);
+      assert.throws(() => validateMetadata(...inputs), /missing required distribution notice/);
+      for (const replacement of [undefined, Buffer.alloc(0), Buffer.from("modified")]) {
+        const issues = checkDistNotices((path) => path === file ? replacement : read(path));
+        assert.equal(issues.length, 1);
+        assert.ok(issues[0].endsWith(file));
+      }
+    }
+  }
 });
 
 test("CLI chunks, declaration files and platform helpers are build products", () => {

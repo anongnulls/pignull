@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 /** Static checks on the workspace and the distribution built by npm run build. */
-import { inspectRepository } from "./audit-repository.mjs";
+import { distNoticeSources, inspectRepository, WORKSPACES } from "./audit-repository.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WORKSPACES = ["agent", "ai", "codemode", "coding-agent", "mcp", "schema", "telemetry", "tui"];
 const THEME = "packages/coding-agent/src/modes/interactive/theme/";
 const EXPORT = "packages/coding-agent/src/core/export-html/";
 const BUNDLE = "packages/coding-agent/dist/bundle/";
@@ -319,6 +318,23 @@ function readJson(rel) {
 function regularFile(rel) {
 	const stat = fs.lstatSync(path.join(ROOT, rel), { throwIfNoEntry: false });
 	return stat?.isFile() && stat.size > 0;
+}
+
+function readNotice(rel) {
+	return regularFile(rel) ? fs.readFileSync(path.join(ROOT, rel)) : undefined;
+}
+
+export function checkDistNotices(read = readNotice) {
+	const errors = [];
+	for (const [file, canonical] of distNoticeSources) {
+		const bytes = read(file);
+		const expected = read(canonical);
+		if (!bytes?.length) errors.push("Missing or empty required distribution notice: " + file);
+		else if (!expected?.length || !bytes.equals(expected)) {
+			errors.push(`Distribution notice out of sync with ${canonical}: ${file}`);
+		}
+	}
+	return errors;
 }
 
 function* walk(rel) {
@@ -825,26 +841,7 @@ export function auditWorkspace() {
 	for (const rel of requiredOutputs()) {
 		if (!regularFile(rel)) errors.push("Missing or empty build output: " + rel);
 	}
-	const distNotices = strip.requiredDistNotices ?? [];
-	if (!distNotices.length) errors.push("strip-manifest.json missing requiredDistNotices");
-	const canonicalDistNoticeSources = new Map([
-		["packages/coding-agent/dist/LICENSE", "LICENSE"],
-		["packages/coding-agent/dist/NOTICE", "NOTICE"],
-		["packages/coding-agent/dist/THIRD_PARTY_LICENSES.txt", "THIRD_PARTY_LICENSES.txt"],
-		["packages/coding-agent/dist/core/export-html/vendor/LICENSE", "packages/coding-agent/src/core/export-html/vendor/LICENSE"],
-	]);
-	for (const rel of distNotices) {
-		if (!regularFile(rel)) {
-			errors.push("Missing or empty required distribution notice: " + rel);
-		} else {
-			const canonicalSource = canonicalDistNoticeSources.get(rel);
-			if (canonicalSource && regularFile(canonicalSource)) {
-				if (readText(rel) !== readText(canonicalSource)) {
-					errors.push(`Distribution notice out of sync with ${canonicalSource}: ${rel}`);
-				}
-			}
-		}
-	}
+	errors.push(...checkDistNotices());
 	const distDeletedRules = strip.deletePaths.flatMap((entry) => {
 		const clean = entry.replace(/\/$/, "");
 		const rules = [clean];

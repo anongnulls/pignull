@@ -184,9 +184,33 @@
     "packages/coding-agent/src/core/export-html/vendor"
   ],
   "requiredDistNotices": [
+    "packages/agent/dist/LICENSE",
+    "packages/agent/dist/NOTICE",
+    "packages/agent/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/ai/dist/LICENSE",
+    "packages/ai/dist/NOTICE",
+    "packages/ai/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/codemode/dist/LICENSE",
+    "packages/codemode/dist/NOTICE",
+    "packages/codemode/dist/THIRD_PARTY_LICENSES.txt",
     "packages/coding-agent/dist/LICENSE",
     "packages/coding-agent/dist/NOTICE",
     "packages/coding-agent/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/mcp/dist/LICENSE",
+    "packages/mcp/dist/NOTICE",
+    "packages/mcp/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/schema/dist/LICENSE",
+    "packages/schema/dist/NOTICE",
+    "packages/schema/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/telemetry/dist/LICENSE",
+    "packages/telemetry/dist/NOTICE",
+    "packages/telemetry/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/tui/dist/LICENSE",
+    "packages/tui/dist/NOTICE",
+    "packages/tui/dist/THIRD_PARTY_LICENSES.txt",
+    "packages/coding-agent/dist/bundle/LICENSE",
+    "packages/coding-agent/dist/bundle/NOTICE",
+    "packages/coding-agent/dist/bundle/THIRD_PARTY_LICENSES.txt",
     "packages/coding-agent/dist/core/export-html/vendor/LICENSE"
   ]
 }

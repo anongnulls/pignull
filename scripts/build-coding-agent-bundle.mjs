@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -264,14 +264,18 @@ writeFileSync(join(bundleDir, "cli.js"), cliLauncher);
 chmodSync(join(bundleDir, "cli.js"), 0o755);
 chmodSync(join(bundleDir, "rpc-entry.js"), 0o755);
 
-for (const notice of ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"]) {
+const notices = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"];
+let noticeBytes = 0;
+for (const notice of notices) {
 	const source = join(repoRoot, notice);
 	if (!existsSync(source)) {
 		throw new Error(`Required notice file is missing: ${notice}`);
 	}
 	copyFileSync(source, join(codingAgentDistDir, notice));
+	copyFileSync(source, join(bundleDir, notice));
+	noticeBytes += statSync(source).size;
 }
 
-const files = new Set(metafiles.flatMap((metafile) => Object.keys(metafile.outputs))).size + 1;
-const mib = (outputBytes(metafiles) + cliLauncher.length) / (1024 * 1024);
+const files = new Set(metafiles.flatMap((metafile) => Object.keys(metafile.outputs))).size + 1 + notices.length;
+const mib = (outputBytes(metafiles) + cliLauncher.length + noticeBytes) / (1024 * 1024);
 console.log(`Built ${relative(repoRoot, bundleDir)} (${files} files, ${mib.toFixed(1)} MiB)`);

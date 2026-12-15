@@ -13,6 +13,13 @@ const verbs = {
   check: "check",
 };
 const project = "pignull";
+export const WORKSPACES = ["agent", "ai", "codemode", "coding-agent", "mcp", "schema", "telemetry", "tui"];
+const distRoots = [...WORKSPACES.map((name) => "packages/" + name + "/dist"), "packages/coding-agent/dist/bundle"];
+const notices = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"];
+export const distNoticeSources = new Map([
+  ...distRoots.flatMap((dir) => notices.map((name) => [dir + "/" + name, name])),
+  ["packages/coding-agent/dist/core/export-html/vendor/LICENSE", "packages/coding-agent/src/core/export-html/vendor/LICENSE"],
+]);
 const upstream = "earendil-works/pi";
 const tagPattern = String.raw`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`;
 const excluded = [
@@ -149,9 +156,12 @@ export function validateMetadata(contract, strip, stubs) {
       requireThat(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "invalid binary digest");
     }
   }
-  if (Object.hasOwn(strip, "requiredDistNotices")) {
-    strings(strip.requiredDistNotices, "requiredDistNotices");
-    for (const notice of strip.requiredDistNotices) localPath(notice);
+  strings(strip.requiredDistNotices, "requiredDistNotices");
+  for (const notice of distNoticeSources.keys()) {
+    requireThat(strip.requiredDistNotices.includes(notice), "missing required distribution notice " + notice);
+  }
+  for (const notice of strip.requiredDistNotices) {
+    requireThat(distNoticeSources.has(notice), "unknown distribution notice " + notice);
   }
   if (Object.hasOwn(strip, "allowedOAuthClientIds")) {
     requireThat(Array.isArray(strip.allowedOAuthClientIds) && strip.allowedOAuthClientIds.length > 0,
