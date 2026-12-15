@@ -675,7 +675,24 @@ export function checkOAuthClientIds(oauthFiles, allowedEntries, thirdPartyText) 
 	return errors;
 }
 
-export function auditWorkspace() {
+// Source-only checkouts contain no distribution directories. Once any exists,
+// require every workspace output and run the complete distribution audit.
+export function distributionRoots(allowMissing, inspect = (rel) =>
+	fs.lstatSync(path.join(ROOT, rel), { throwIfNoEntry: false }),
+) {
+	const roots = WORKSPACES.map((name) => "packages/" + name + "/dist");
+	const present = roots.filter((root) => {
+		const stat = inspect(root);
+		if (!stat) return false;
+		if (!stat.isDirectory()) throw new Error("Expected a regular distribution directory: " + root);
+		return true;
+	});
+	if (allowMissing && present.length === 0) return [];
+	if (present.length !== roots.length) throw new Error("Missing distribution directories. Run the build first.");
+	return roots;
+}
+
+export function auditWorkspace({ allowMissingDist = false } = {}) {
 	const { strip, stubs, files } = inspectRepository();
 	const banned = new Set(strip.bannedDependencies.js);
 	const domains = domainPattern(strip.bannedDomains);
@@ -756,10 +773,13 @@ export function auditWorkspace() {
 		errors.push(...checkLock(readJson(rel), banned, rel, rel === "package-lock.json" ? WORKSPACES : [], lockPolicy));
 	}
 
+	const roots = distributionRoots(allowMissingDist);
+	const dependenciesAbsent = !roots.length && !fs.lstatSync(path.join(ROOT, "node_modules"), { throwIfNoEntry: false });
 	const pinnedDigests = strip.pinnedBinaryDigests ?? {};
 	const trackedSet = new Set(files);
 	// Verify all pinned digests (tracked binaries must exist; node_modules entries verified when installed)
 	for (const [rel, expected] of Object.entries(pinnedDigests)) {
+		if (dependenciesAbsent && rel.startsWith("node_modules/") && !trackedSet.has(rel)) continue;
 		const absPath = path.join(ROOT, rel);
 		if (!fs.existsSync(absPath)) {
 			errors.push("Missing pinned binary: " + rel);
@@ -838,10 +858,12 @@ export function auditWorkspace() {
 	}
 	for (const mode of ["dark", "light"]) errors.push(...checkPalette(readJson(THEME + "mono-" + mode + ".json"), mode));
 
-	for (const rel of requiredOutputs()) {
+	if (!roots.length) console.log("Source-only audit. No distribution directories present.");
+	if (dependenciesAbsent) console.log("Dependencies not installed. Installed binaries were not checked.");
+	for (const rel of roots.length ? requiredOutputs() : []) {
 		if (!regularFile(rel)) errors.push("Missing or empty build output: " + rel);
 	}
-	errors.push(...checkDistNotices());
+	if (roots.length) errors.push(...checkDistNotices());
 	const distDeletedRules = strip.deletePaths.flatMap((entry) => {
 		const clean = entry.replace(/\/$/, "");
 		const rules = [clean];
@@ -856,8 +878,8 @@ export function auditWorkspace() {
 	});
 	const pinnedDigestValues = new Set(Object.values(pinnedDigests));
 	let distCount = 0;
-	for (const name of WORKSPACES) {
-		for (const rel of walk("packages/" + name + "/dist")) {
+	for (const root of roots) {
+		for (const rel of walk(root)) {
 			if (BANNED_ARTIFACT_PATH_RE.test(rel)) errors.push("Banned binary or extension in distribution: " + rel);
 			if (distDeletedRules.some((rule) => rel === rule || rel.startsWith(rule + "/"))) {
 				errors.push("Deleted path present in distribution: " + rel);
@@ -880,4 +902,6 @@ export function auditWorkspace() {
 	if (errors.length) throw new Error(`Static audit failed (${errors.length}):\n${errors.slice(0, 60).join("\n")}`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) auditWorkspace();
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+	auditWorkspace({ allowMissingDist: process.argv.includes("--allow-missing-dist") });
+}

@@ -53,6 +53,7 @@ PIGNULL_HOME="$(mktemp -d)" just test-egress
 ```
 
 - `just audit-privacy` validates manifests, lockfiles, banned domains/dependencies, monochrome theme tokens, and built outputs.
+- In a clean source checkout, `node scripts/audit-privacy.mjs --allow-missing-dist` runs the source checks alone. Once any distribution directory exists, the full build and its notices are required.
 - `just test-egress` runs [scripts/test-egress.mjs](scripts/test-egress.mjs) with `PIGNULL_REQUIRE_OS_SANDBOX=1` (`sandbox-exec` on macOS; `unshare -Urmn` with private resolver mounts and an `LD_PRELOAD` libc tracer on Linux). It checks TCP and DNS negative controls, local resolution, tracer startup and observed loopback connections on Linux, in-process bypass resistance, isolated home behavior, sentinel-leak isolation checks for ambient auth, `claude-code`, and stdio MCP servers, header sanitization against local OpenAI/Azure/Anthropic mock servers, disabled idle cache warming, and fail-closed offline subcommands.
 
 These automated suites exercise local fixtures and short idle windows; they do not cover live third-party subscription logins, external provider CLIs, or unrestricted tool execution. If you observe unexpected network activity, follow the private reporting steps in [SECURITY.md](SECURITY.md).

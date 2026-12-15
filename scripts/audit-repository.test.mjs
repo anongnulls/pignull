@@ -112,6 +112,7 @@ import {
   checkBannedCredentialsAndSourcemaps,
   checkDependencies,
   checkDistNotices,
+  distributionRoots,
   checkLock,
   checkOAuthClientIds,
   checkPalette,
@@ -300,4 +301,18 @@ test("enforces SPDX license tiers, devOnlyLockfileAllowlist, vendor discovery, a
       "demo-id PIGNULL_WRONG_ENV",
     ).length > 0,
   );
+});
+
+test("only an entirely unbuilt checkout can use the source-only audit", () => {
+  const absent = () => undefined;
+  const directory = () => ({ isDirectory: () => true });
+  assert.throws(() => distributionRoots(false, absent), /Missing distribution/);
+  assert.deepEqual(distributionRoots(true, absent), []);
+  const all = distributionRoots(false, directory);
+  assert.ok(all.length > 1);
+  assert.deepEqual(distributionRoots(true, directory), all);
+  for (const root of all) {
+    assert.throws(() => distributionRoots(true, (path) => path === root ? directory() : undefined), /Missing distribution/);
+    assert.throws(() => distributionRoots(true, (path) => ({ isDirectory: () => path !== root })), /regular distribution/);
+  }
 });
