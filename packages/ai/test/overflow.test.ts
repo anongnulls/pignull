@@ -167,6 +167,13 @@ describe("isContextOverflow", () => {
 		expect(isContextOverflow(createErrorMessage(errorMessage, "opencode-go"), 1000000)).toBe(false);
 	});
 
+	it("accepts optional Cerebras status labels without losing the body marker", () => {
+		for (const text of ["400 (no body)", "400\tSTATUS CODE  (no body)", "400(no body)"]) {
+			expect(isContextOverflow(createErrorMessage(text, "cerebras"))).toBe(true);
+		}
+		expect(isContextOverflow(createErrorMessage("400 status code (invalid field)", "cerebras"))).toBe(false);
+	});
+
 	it("does not treat Bedrock throttling 'Too many tokens' as overflow", () => {
 		// Bedrock returns this for HTTP 429 rate limiting, NOT context overflow.
 		// formatBedrockError uses a human-readable prefix for ThrottlingException.

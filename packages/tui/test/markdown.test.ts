@@ -121,7 +121,7 @@ describe("Markdown component", () => {
 			const markdown = new Markdown("[a][x]\n\n[x]: https://one.example", 0, 0, defaultMarkdownTheme);
 			markdown.render(80);
 			markdown.setText("[a][x]\n\n[x]: https://two.example");
-			assert.ok(stripAnsi(markdown.render(80).join("\n")).includes("https://two.example"));
+			assert.strictEqual(stripAnsi(markdown.render(80).join("\n")).trim(), "a (https://two.example)");
 		});
 	});
 
@@ -783,11 +783,12 @@ describe("Markdown component", () => {
 				assert.strictEqual(borderCount, 2, `Expected 2 borders, got ${borderCount}: "${line}"`);
 			}
 
-			// Strip box drawing characters + whitespace so we can assert the URL is preserved
-			// even if it was split across multiple wrapped lines.
-			const extracted = plainLines.join("").replace(/[│├┤─\s]/g, "");
-			assert.ok(extracted.includes("prefix"), "Should preserve 'prefix'");
-			assert.ok(extracted.includes(url), "Should preserve URL");
+			// Reassemble the single cell without the header, borders or wrapping padding.
+			const content = tableLines
+				.slice(1)
+				.map((line) => line.slice(1, -1).trim())
+				.join("");
+			assert.strictEqual(content, `prefix${url}`);
 		});
 
 		it("should wrap styled inline code inside table cells without breaking borders", () => {

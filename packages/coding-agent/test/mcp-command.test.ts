@@ -86,7 +86,10 @@ describe("pi mcp", () => {
 	});
 
 	it("prints JSON for scripts", async () => {
-		const { exitCode, output } = await run(["list", "--check", "--json"], { fixture: servers.fixture, parked: servers.parked });
+		const { exitCode, output } = await run(["list", "--check", "--json"], {
+			fixture: servers.fixture,
+			parked: servers.parked,
+		});
 		expect(exitCode).toBe(0);
 		const parsed = JSON.parse(output) as { servers: { name: string; state: string; tools: string[] }[] };
 		expect(parsed.servers.map(({ name, state, tools }) => ({ name, state, tools }))).toEqual([
@@ -242,6 +245,44 @@ describe("pi mcp", () => {
 		expect(readConfig(join(agentDir, "mcp.json")).mcpServers).toMatchObject({
 			linear: { url: "https://mcp.linear.app/mcp", oauth: { clientRegistration: "dcr" } },
 		});
+	});
+
+	it("reports malformed options without echoing private input", async () => {
+		const marker = "fixture-value";
+		for (const args of [
+			["add", "x", "--header", marker, "--url", "https://example.invalid"],
+			["add", "x", "--env", marker, "--", "cmd"],
+			["add", "x", "--oauth-client-secret=" + marker, "--url", "https://example.invalid"],
+		]) {
+			const result = await run(args, undefined);
+			expect(result.exitCode).toBe(1);
+			expect(result.output).not.toContain(marker);
+			expect(existsSync(join(result.agentDir, "mcp.json"))).toBe(false);
+		}
+	});
+
+	it("does not print excerpts from a malformed configuration", async () => {
+		const { agentDir } = await run(["list"], undefined);
+		writeFileSync(join(agentDir, "mcp.json"), "fixture-value");
+		for (const args of [["list"], ["list", "--json"], ["add", "x", "--", "cmd"], ["remove", "x"]]) {
+			const result = await run(args, undefined, agentDir);
+			expect(result.exitCode).toBe(1);
+			expect(result.output).toContain("JSON format");
+			expect(result.output).not.toContain("fixture-value");
+		}
+	});
+
+	it("omits transport arguments and private URL components from text and JSON", async () => {
+		const config = {
+			local: { command: "example", args: ["fixture-value"] },
+			remote: { url: "https://example.invalid/fixture-value?key=fixture-value" },
+		};
+		for (const args of [["list"], ["list", "--json"]]) {
+			const result = await run(args, config);
+			expect(result.exitCode).toBe(0);
+			expect(result.output).toContain("https://example.invalid");
+			expect(result.output).not.toContain("fixture-value");
+		}
 	});
 
 	it("rejects invalid add invocations without writing", async () => {

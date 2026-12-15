@@ -14,7 +14,7 @@ A writable bind mount lets the agent change host files. Mounting a personal prof
 
 ## Build a local Docker image
 
-Use a trusted Linux development image with the [source build prerequisites](../../../README.md), including Node.js 22.19 or later, npm, Bash, Git, `just`, a C11 compiler and XCB development headers. The example assumes a `node` user and group with a writable home. Dependency installation may use the network.
+Use a trusted Linux development image with the [source build prerequisites](../../../README.md), including a [patched Node.js release](../../../docs/INSTALL.md#all-platforms), npm, Bash, Git, `just`, a C11 compiler and XCB development headers. The example assumes a `node` user and group with a writable home. Dependency installation may use the network.
 
 Save this as `Dockerfile` in a new, empty build directory.
 

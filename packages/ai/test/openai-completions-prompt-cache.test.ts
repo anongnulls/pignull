@@ -119,6 +119,46 @@ describe("openai-completions prompt caching", () => {
 		expect(payload?.prompt_cache_retention).toBeUndefined();
 	});
 
+	it.each([
+		["https://API.OPENAI.COM:443/v1", true],
+		["https://gateway.example.test/models/api.openai.com", false],
+		["https://api.openai.com.example.test/v1", false],
+	] as const)("infers the developer role and short cache keys from the hostname of %s", async (baseUrl, direct) => {
+		const model = createModel({ provider: "custom", baseUrl, reasoning: true });
+		const { payload } = await captureRequest({ sessionId: "session-proxy", cacheRetention: "short" }, model);
+		expect(payload).toBeDefined();
+		expect(payload?.prompt_cache_key).toBe(direct ? "session-proxy" : undefined);
+		expect(payload).toHaveProperty("messages.0.role", direct ? "developer" : "system");
+	});
+
+	it.each([
+		"api.together.ai",
+		"api.cloudflare.com",
+		"gateway.ai.cloudflare.com",
+		"integrate.api.nvidia.com",
+		"api.ant-ling.com",
+	])("only infers %s retention limits for the matching host", async (host) => {
+		const direct = createModel({ provider: "custom", baseUrl: `https://${host}/v1` });
+		const proxy = createModel({ provider: "custom", baseUrl: `https://gateway.example.test/${host}` });
+		const options = { cacheRetention: "long" } as const;
+		const { payload } = await captureRequest(options, direct);
+		expect(payload).toBeDefined();
+		expect(payload?.prompt_cache_retention).toBeUndefined();
+		expect((await captureRequest(options, proxy)).payload?.prompt_cache_retention).toBe("24h");
+	});
+
+	it.each(["api.deepseek.com", "api.moonshot.cn", "api.moonshot.ai", "api.z.ai", "api.x.ai", "api.cerebras.ai"])(
+		"only disables store for the matching %s provider host",
+		async (host) => {
+			const direct = createModel({ provider: "custom", baseUrl: `https://${host}/v1` });
+			const proxy = createModel({ provider: "custom", baseUrl: `https://gateway.example.test/${host}` });
+			const { payload } = await captureRequest({}, direct);
+			expect(payload).toBeDefined();
+			expect(payload).not.toHaveProperty("store");
+			expect((await captureRequest({}, proxy)).payload).toHaveProperty("store", false);
+		},
+	);
+
 	it("sets prompt_cache_retention to 24h for direct OpenAI requests when cacheRetention is long", async () => {
 		const { payload } = await captureRequest({ cacheRetention: "long", sessionId: "session-456" });
 
@@ -265,6 +305,16 @@ describe("openai-completions prompt caching", () => {
 		afterEach(() => {
 			if (prevSessionHeaders === undefined) delete process.env.PIGNULL_SEND_SESSION_HEADERS;
 			else process.env.PIGNULL_SEND_SESSION_HEADERS = prevSessionHeaders;
+		});
+
+		it.each([
+			["https://us.openrouter.ai/api/v1", true],
+			["https://gateway.example.test/openrouter.ai", false],
+			["https://otheropenrouter.ai/api/v1", false],
+		] as const)("only infers OpenRouter session headers from the hostname of %s", async (baseUrl, enabled) => {
+			const model = createModel({ provider: "custom", baseUrl });
+			const { headers } = await captureRequest({ sessionId: "session-proxy" }, model);
+			expect(headers["x-session-id"]).toBe(enabled ? "session-proxy" : undefined);
 		});
 
 		it("sends known session-affinity headers when compat.sendSessionAffinityHeaders is enabled", async () => {

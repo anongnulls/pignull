@@ -114,13 +114,17 @@ interface ServerReport {
 	error?: string;
 }
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 function describeTransport(entry: McpServerEntry): string {
 	const { config } = entry;
-	return "url" in config ? config.url : [config.command, ...(config.args ?? [])].join(" ");
+	// Command arguments and URL components other than the origin can contain credentials.
+	return "url" in config ? new URL(config.url).origin : config.command;
+}
+
+function connectionFailure(entry: McpServerEntry, detail: string | undefined): string {
+	// Network responses and child diagnostics can echo authorization or environment values.
+	if ("url" in entry.config) return "Check the server URL, authentication and network access.";
+	if (detail === `spawn ${entry.config.command} ENOENT`) return `spawn ${entry.config.command} ENOENT`;
+	return "Check the server command, arguments and environment.";
 }
 
 function getAuthProvider(entry: McpServerEntry): string | undefined {
@@ -204,7 +208,7 @@ function parseOptions(
 		const name = arg.slice(2);
 		const kind = known[name];
 		if (!kind) {
-			error(`Unknown option ${typed}.\n${HELP_HINT}`);
+			error(`Unknown option ${typed.split("=", 1)[0]}.\n${HELP_HINT}`);
 			return undefined;
 		}
 		if (kind === "flag") {
@@ -347,7 +351,7 @@ function parsePairs(option: string, pairs: string[] | undefined, error: (line: s
 	for (const pair of pairs) {
 		const separator = pair.indexOf("=");
 		if (separator <= 0) {
-			error(`--${option} expects KEY=VALUE, got "${pair}".`);
+			error(`--${option} expects KEY=VALUE.`);
 			return undefined;
 		}
 		record[pair.slice(0, separator)] = pair.slice(separator + 1);
@@ -461,8 +465,8 @@ function add(
 	let replaced: boolean;
 	try {
 		replaced = addMcpServerConfig(path, name, validated);
-	} catch (addError) {
-		error(`Could not update ${path}: ${errorMessage(addError)}`);
+	} catch {
+		error(`Could not update ${path}. Check the JSON format and file permissions.`);
 		return 1;
 	}
 	log(`${replaced ? "Replaced" : "Added"} ${scope} MCP server "${name}" in ${path}.`);
@@ -500,8 +504,8 @@ function remove(
 	let removed: boolean;
 	try {
 		removed = removeMcpServerConfig(path, name);
-	} catch (removeError) {
-		error(`Could not update ${path}: ${errorMessage(removeError)}`);
+	} catch {
+		error(`Could not update ${path}. Check the JSON format and file permissions.`);
 		return 1;
 	}
 	if (removed) {
@@ -561,25 +565,33 @@ async function list(
 			});
 			if (overrides.length > 0) report.toolExposure = Object.fromEntries(overrides);
 			if (connection.hasResources) report.resources = true;
-			if (connection.state !== "connected" && connection.error) report.error = connection.error;
+			if (connection.state !== "connected" && connection.error) {
+				report.error = connectionFailure(entry, connection.error);
+			}
 			await connection.close();
 			return report;
 		}),
 	);
-	const failed = loaded.errors.length > 0 || (check && reports.some((report) => report.enabled && report.state !== "connected"));
+	// The JSON parser may include excerpts of malformed configuration. Keep server
+	// validation messages, but never print file contents in either output format.
+	const files = [join(options.agentDir, "mcp.json"), join(options.cwd, CONFIG_DIR_NAME, "mcp.json")];
+	const errors = loaded.errors.map((message) => {
+		const file = files.find((path) => message.startsWith(path + ": "));
+		if (!file) return "Could not load MCP configuration.";
+		if (message.startsWith(file + ': server "')) return message;
+		return `${file}: check the JSON format, settings and file permissions.`;
+	});
+	const failed =
+		errors.length > 0 || (check && reports.some((report) => report.enabled && report.state !== "connected"));
 
 	if (json) {
-		log(
-			JSON.stringify(
-				{ servers: reports, errors: loaded.errors, ...(untrustedNote ? { note: untrustedNote } : {}) },
-				null,
-				2,
-			),
-		);
+		log(JSON.stringify({ servers: reports, errors, ...(untrustedNote ? { note: untrustedNote } : {}) }, null, 2));
 		return failed ? 1 : 0;
 	}
-	if (reports.length === 0 && loaded.errors.length === 0) {
-		log(`No MCP servers configured. Add them to ${join(options.agentDir, "mcp.json")} or ${CONFIG_DIR_NAME}/mcp.json.`);
+	if (reports.length === 0 && errors.length === 0) {
+		log(
+			`No MCP servers configured. Add them to ${join(options.agentDir, "mcp.json")} or ${CONFIG_DIR_NAME}/mcp.json.`,
+		);
 	}
 	for (const report of reports) {
 		const state =
@@ -608,7 +620,7 @@ async function list(
 		if (report.resources) log("  offers resources");
 		if (report.error) log(`  ${report.error.split("\n").join("\n  ")}`);
 	}
-	for (const configError of loaded.errors) log(`config error: ${configError}`);
+	for (const configError of errors) log(`config error: ${configError}`);
 	if (untrustedNote) log(untrustedNote);
 	return failed ? 1 : 0;
 }
@@ -631,7 +643,7 @@ async function login(
 		return 0;
 	} catch {
 		if (connection.state !== "needs-auth") {
-			error(`MCP server "${name}" failed to connect: ${connection.error ?? "unknown error"}`);
+			error(`MCP server "${name}" failed to connect. ${connectionFailure(entry, connection.error)}`);
 			return 1;
 		}
 	}
@@ -657,15 +669,15 @@ async function login(
 		error(
 			signInError instanceof McpSignInCancelledError
 				? `Sign-in to MCP server "${name}" was cancelled or not completed within ${Math.round(timeoutMs / 1000)} seconds.`
-				: `Sign-in to MCP server "${name}" failed: ${errorMessage(signInError)}`,
+				: `Sign-in to MCP server "${name}" failed. Check the OAuth settings and retry.`,
 		);
 		return 1;
 	}
 	connection.challenge = undefined;
 	try {
 		await connection.reconnect();
-	} catch (connectError) {
-		error(`Signed in, but ${errorMessage(connectError)}`);
+	} catch {
+		error(`Signed in, but MCP server "${name}" could not reconnect. Check the server configuration.`);
 		return 1;
 	}
 	log(`Signed in to MCP server "${name}" (${connection.tools.length} tools).`);

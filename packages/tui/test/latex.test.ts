@@ -492,6 +492,11 @@ R\left(\frac{\pi}{4}\right)
 		}
 	});
 
+	it("normalizes whitespace next to script operators", () => {
+		assert.strictEqual(renderLatex("x^{ 1  +  2 }"), "x¹⁺²");
+		assert.strictEqual(renderLatex("a_{ 2 = 3 - 1 }"), "a₂₌₃₋₁");
+	});
+
 	it("lays out unsupported and nested scripts while keeping script fractions linear", () => {
 		assert.strictEqual(
 			renderLatex(String.raw`\partial_tU_2(t,0)=Aj_*(1-t)^{-A-1}.\qquad x^{n^2}+x_{i_j}`, {

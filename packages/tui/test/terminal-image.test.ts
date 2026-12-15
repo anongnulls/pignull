@@ -17,6 +17,7 @@ import {
 	encodeITerm2,
 	encodeKitty,
 	getCapabilities,
+	getImageLineExtent,
 	getKittyImageMetadata,
 	getKittyImagePlacement,
 	getKittyImagePlacementRows,
@@ -230,12 +231,20 @@ describe("detectCapabilities", () => {
 
 	it("applies environment overrides", () => {
 		assert.deepStrictEqual(
-			withEnv({ PIGNULL_HYPERLINKS: "1", PIGNULL_IMAGE_PROTOCOL: "kitty", PIGNULL_TRUE_COLOR: "1" }, () => detectCapabilities()),
+			withEnv({ PIGNULL_HYPERLINKS: "1", PIGNULL_IMAGE_PROTOCOL: "kitty", PIGNULL_TRUE_COLOR: "1" }, () =>
+				detectCapabilities(),
+			),
 			{ images: "kitty", trueColor: true, hyperlinks: true },
 		);
 		assert.deepStrictEqual(
-			withEnv({ TERM_PROGRAM: "iterm.app", PIGNULL_HYPERLINKS: "0", PIGNULL_IMAGE_PROTOCOL: "none", PIGNULL_TRUE_COLOR: "0" }, () =>
-				detectCapabilities(),
+			withEnv(
+				{
+					TERM_PROGRAM: "iterm.app",
+					PIGNULL_HYPERLINKS: "0",
+					PIGNULL_IMAGE_PROTOCOL: "none",
+					PIGNULL_TRUE_COLOR: "0",
+				},
+				() => detectCapabilities(),
 			),
 			{ images: null, trueColor: false, hyperlinks: false },
 		);
@@ -537,6 +546,16 @@ describe("Kitty image cursor movement", () => {
 	it("can request no terminal-side cursor movement", () => {
 		const sequence = encodeKitty("AAAA", { columns: 2, rows: 2, moveCursor: false });
 		assert.ok(sequence.startsWith("\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2;"));
+	});
+
+	it("uses only the first Kitty header and leaves unfinished lines unchanged", () => {
+		const line = "ok\x1b_Gc=4,r=2;payload;r=9\x1b\\";
+		assert.deepStrictEqual(getImageLineExtent(line), { firstRow: 0, lastRow: 1, startCol: 2, endCol: 6 });
+		const unfinished = "ok\x1b_Gc=4,r=2";
+		assert.strictEqual(getKittyImagePlacementRows(unfinished), undefined);
+		assert.strictEqual(getKittyImageMetadata(unfinished), undefined);
+		assert.strictEqual(getKittyImagePlacement(unfinished), undefined);
+		assert.strictEqual(cropKittyImageLine(unfinished, 1, 1), unfinished);
 	});
 
 	it("reads explicit placement rows without registered metadata", () => {

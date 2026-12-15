@@ -1016,39 +1016,67 @@ Content`,
 			expect(existsSync(targetDir)).toBe(false);
 		});
 
-		it("should reconcile an existing git checkout to a pinned ref during install", async () => {
-			const source = "git:github.com/user/repo@v2";
-			const targetDir = join(agentDir, "git", "github.com", "user", "repo");
-			mkdirSync(targetDir, { recursive: true });
-			writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
-
-			const managerWithInternals = packageManager as unknown as PackageManagerInternals;
-			vi.spyOn(managerWithInternals, "runCommandCapture").mockImplementation(async (_command, args) => {
-				if (args[0] === "rev-parse" && args[1] === "HEAD") {
-					return "old-head";
-				}
-				if (args[0] === "rev-parse" && args[1] === "FETCH_HEAD^{commit}") {
-					return "new-head";
-				}
-				throw new Error(`Unexpected runCommandCapture args: ${args.join(" ")}`);
-			});
-			const runCommandSpy = vi.spyOn(managerWithInternals, "runCommand").mockResolvedValue(undefined);
-
-			await packageManager.install(source);
-
-			expect(runCommandSpy).toHaveBeenCalledWith("git", ["fetch", "origin", "v2"], { cwd: targetDir });
-			expect(runCommandSpy).toHaveBeenCalledWith("git", ["reset", "--hard", "FETCH_HEAD^{commit}"], {
-				cwd: targetDir,
-			});
-			expect(runCommandSpy).toHaveBeenCalledWith("git", ["clean", "-fdx"], { cwd: targetDir });
-			expect(runCommandSpy).toHaveBeenCalledWith(
-				"npm",
-				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
-				{
-					cwd: targetDir,
-				},
-			);
+		it("separates Git options, repository and revision arguments on first install", async () => {
+			const operations = vi
+				.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+				.mockResolvedValue();
+			const repo = "https://example.invalid/team/tools";
+			const target = join(agentDir, "git", "example.invalid", "team", "tools");
+			await packageManager.install(`${repo}@release/next`);
+			expect(operations).toHaveBeenCalledWith("git", ["clone", "--", repo, target]);
+			expect(operations).toHaveBeenCalledWith("git", ["checkout", "release/next", "--"], { cwd: target });
 		});
+
+		it.each(["-draft", "one:two", "topic/*"])(
+			"rejects a non-revision Git selection before running commands",
+			async (ref) => {
+				const operations = vi
+					.spyOn(packageManager as unknown as PackageManagerInternals, "runCommand")
+					.mockResolvedValue();
+				await expect(packageManager.install(`git:example.invalid/team/tools@${ref}`)).rejects.toThrow(
+					"Git package ref",
+				);
+				expect(operations).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each(["install", "update"] as const)(
+			"reconciles an existing git checkout to a pinned ref during %s",
+			async (action) => {
+				const source = "git:github.com/user/repo@v2";
+				settingsManager.setPackages([source]);
+				const targetDir = join(agentDir, "git", "github.com", "user", "repo");
+				mkdirSync(targetDir, { recursive: true });
+				writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "repo", version: "1.0.0" }));
+
+				const managerWithInternals = packageManager as unknown as PackageManagerInternals;
+				vi.spyOn(managerWithInternals, "runCommandCapture").mockImplementation(async (_command, args) => {
+					if (args[0] === "rev-parse" && args[1] === "HEAD") {
+						return "old-head";
+					}
+					if (args[0] === "rev-parse" && args[1] === "FETCH_HEAD^{commit}") {
+						return "new-head";
+					}
+					throw new Error(`Unexpected runCommandCapture args: ${args.join(" ")}`);
+				});
+				const runCommandSpy = vi.spyOn(managerWithInternals, "runCommand").mockResolvedValue(undefined);
+
+				await packageManager[action](source);
+
+				expect(runCommandSpy).toHaveBeenCalledWith("git", ["fetch", "--", "origin", "v2"], { cwd: targetDir });
+				expect(runCommandSpy).toHaveBeenCalledWith("git", ["reset", "--hard", "FETCH_HEAD^{commit}"], {
+					cwd: targetDir,
+				});
+				expect(runCommandSpy).toHaveBeenCalledWith("git", ["clean", "-fdx"], { cwd: targetDir });
+				expect(runCommandSpy).toHaveBeenCalledWith(
+					"npm",
+					["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+					{
+						cwd: targetDir,
+					},
+				);
+			},
+		);
 
 		it("should reconcile an existing git checkout to its update target when installing without a ref", async () => {
 			const source = "git:github.com/user/repo";
@@ -1398,8 +1426,20 @@ Content`,
 
 			await expect(packageManager.install(source)).rejects.toThrow("simulated git clone failure");
 
-			expect(runCommand).toHaveBeenCalledWith("git", ["clone", source, expect.any(String)]);
+			expect(runCommand).toHaveBeenCalledWith("git", ["clone", "--", source, expect.any(String)]);
 			expect(events.some((e) => e.type === "start" && e.action === "install")).toBe(true);
+		});
+
+		it("splits npm versions once after the optional scope, preserving aliases and empty suffixes", () => {
+			const manager = packageManager as unknown as PackageManagerInternals;
+			for (const [spec, name, version] of [
+				["@team/demo@2.0.0", "@team/demo", "2.0.0"],
+				["sample@npm:@team/demo@latest", "sample", "npm:@team/demo@latest"],
+				["sample@", "sample@", undefined],
+				["@team/demo", "@team/demo", undefined],
+			]) {
+				expect(manager.parseSource("npm:" + spec)).toMatchObject({ name, version });
+			}
 		});
 
 		it("should parse package source types from docs examples", () => {

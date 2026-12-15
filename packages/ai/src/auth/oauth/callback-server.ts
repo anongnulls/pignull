@@ -42,8 +42,28 @@ export interface OAuthCallbackServer<T> {
 	close(): void;
 }
 
-function sendPage(response: ServerResponse, status: number, html: string): void {
-	response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+/** Never echo provider-supplied callback text in the browser or terminal. */
+export function oauthFailureReason(code: string): string {
+	switch (code) {
+		case "access_denied":
+			return "User denied access";
+		case "server_error":
+		case "temporarily_unavailable":
+			return "The provider is temporarily unavailable. Try again later.";
+		default:
+			return "Please try signing in again.";
+	}
+}
+
+export function sendOAuthPage(response: ServerResponse, status: number, html: string): void {
+	response.writeHead(status, {
+		"content-type": "text/html; charset=utf-8",
+		"cache-control": "no-store",
+		"content-security-policy":
+			"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+		"referrer-policy": "no-referrer",
+		"x-content-type-options": "nosniff",
+	});
 	response.end(html);
 }
 
@@ -91,52 +111,63 @@ export async function startOAuthCallbackServer<T>(
 		void (async () => {
 			try {
 				if (!isLoopbackHostHeader(request.headers.host)) {
-					sendPage(response, 403, oauthErrorHtml("Forbidden host header."));
+					sendOAuthPage(response, 403, oauthErrorHtml("Forbidden host header."));
 					return;
 				}
 				const rawUrl = request.url ?? "/";
 				if (!URL.canParse(rawUrl, "http://localhost")) {
-					sendPage(response, 400, oauthErrorHtml("Malformed callback URL."));
+					sendOAuthPage(response, 400, oauthErrorHtml("Malformed callback URL."));
 					return;
 				}
 				const url = new URL(rawUrl, "http://localhost");
 				if (request.method !== "GET" || url.pathname !== options.path) {
-					sendPage(response, 404, oauthErrorHtml("Callback route not found."));
+					sendOAuthPage(response, 404, oauthErrorHtml("Callback route not found."));
 					return;
 				}
 				if (options.state !== undefined && url.searchParams.get("state") !== options.state) {
-					sendPage(response, 400, oauthErrorHtml("State mismatch."));
+					sendOAuthPage(response, 400, oauthErrorHtml("State mismatch."));
 					return;
 				}
 				if (claimed || settled) {
-					sendPage(response, 409, oauthErrorHtml("This sign-in has already been handled."));
+					sendOAuthPage(response, 409, oauthErrorHtml("This sign-in has already been handled."));
 					return;
 				}
 				const error = url.searchParams.get("error");
 				if (error) {
-					const description = url.searchParams.get("error_description") ?? error;
-					sendPage(response, 400, oauthErrorHtml(`${providerName} authorization failed.`, description));
+					const description = oauthFailureReason(error);
+					sendOAuthPage(response, 400, oauthErrorHtml(`${providerName} authorization failed.`, description));
 					finish({ error: new Error(`${providerName} authorization failed: ${description}`) });
 					return;
 				}
 				const code = url.searchParams.get("code");
 				if (!code) {
-					sendPage(response, 400, oauthErrorHtml("Missing authorization code."));
+					sendOAuthPage(response, 400, oauthErrorHtml("Missing authorization code."));
 					return;
 				}
 				claimed = true;
 				try {
 					const value = await options.complete(code);
-					sendPage(response, 200, oauthSuccessHtml(`Signed in to ${providerName}. You may now close this page.`));
+					sendOAuthPage(
+						response,
+						200,
+						oauthSuccessHtml(`Signed in to ${providerName}. You may now close this page.`),
+					);
 					finish({ value });
 				} catch (error) {
 					const failure = error instanceof Error ? error : new Error(String(error));
-					sendPage(response, 502, oauthErrorHtml(`${providerName} sign-in failed.`, failure.message));
+					sendOAuthPage(
+						response,
+						502,
+						oauthErrorHtml(
+							`${providerName} sign-in failed.`,
+							"The token exchange failed. Please try signing in again.",
+						),
+					);
 					finish({ error: failure });
 				}
 			} catch {
 				if (!response.headersSent) {
-					sendPage(response, 400, oauthErrorHtml("Malformed callback request."));
+					sendOAuthPage(response, 400, oauthErrorHtml("Malformed callback request."));
 				}
 			}
 		})();

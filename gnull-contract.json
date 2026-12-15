@@ -7,7 +7,7 @@
   "baselineTag": "pi-baseline",
   "baselineCommit": "6e1bc6f77f8096a431f6e41fe9d193eb67a73ade",
   "historyMode": "scrubbed-baseline",
-  "stack": "TypeScript / Node.js (>=22.19) + N-API clipboard addon + QuickJS WASI codemode",
+  "stack": "TypeScript / Node.js (^22.24.0 || ^24.24.0 || >=26.15.0) + N-API clipboard addon + QuickJS WASI codemode",
   "distributionPolicy": "source-only",
   "tagFormat": "v<upstream>-pignull.<n>",
   "refPolicy": {

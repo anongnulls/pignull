@@ -612,7 +612,11 @@ function replaceCharacters(value: string, replacements: Readonly<Record<string, 
 }
 
 function normalizeScriptValue(value: string): string {
-	return value.trim().replace(/\s*([=+-])\s*/g, "$1");
+	return value
+		.trim()
+		.replace(/\s+/g, (space, index: number, text: string) =>
+			/[=+-]/.test(text[index - 1]) || /[=+-]/.test(text[index + space.length]) ? "" : space,
+		);
 }
 
 function formatUnicodeScript(value: string, kind: "sub" | "sup"): string | undefined {

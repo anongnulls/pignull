@@ -4,7 +4,7 @@ You need a source checkout, a working directory and access to a model. You can c
 
 ## 1. Build from source
 
-On macOS or Linux, start with Git, Bash, Node.js 22.19 or newer, npm, just and a C compiler. See the [repository guide](../../../README.md) for build prerequisites and checks. For other platforms see [Windows](windows.md) and [Termux](termux.md).
+On macOS or Linux, start with Git, Bash, a [patched Node.js release](../../../docs/INSTALL.md#all-platforms), npm, just and a C compiler. See the [repository guide](../../../README.md) for build prerequisites and checks. For other platforms see [Windows](windows.md) and [Termux](termux.md).
 
 ```bash
 git clone https://github.com/tenignull/pignull

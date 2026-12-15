@@ -92,35 +92,34 @@ export function parseCommandArgs(argsString: string): string[] {
 export function substituteArgs(content: string, args: string[]): string {
 	const allArgs = args.join(" ");
 
-	return content.replace(
-		/\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)/g,
-		(_match, defaultTarget, defaultValue, sliceStart, sliceLength, simple) => {
-			if (defaultTarget) {
-				const value =
-					defaultTarget === "@" || defaultTarget === "ARGUMENTS" ? allArgs : args[parseInt(defaultTarget, 10) - 1];
-				return value ? value : defaultValue;
-			}
-
-			if (sliceStart) {
-				let start = parseInt(sliceStart, 10) - 1; // Convert to 0-indexed (user provides 1-indexed)
-				// Treat 0 as 1 (bash convention: args start at 1)
-				if (start < 0) start = 0;
-
-				if (sliceLength) {
-					const length = parseInt(sliceLength, 10);
-					return args.slice(start, start + length).join(" ");
-				}
-				return args.slice(start).join(" ");
-			}
-
-			if (simple === "ARGUMENTS" || simple === "@") {
-				return allArgs;
-			}
-
-			const index = parseInt(simple, 10) - 1;
-			return args[index] ?? "";
-		},
-	);
+	// Match just the start of a default. Consume its literal value once, up to the
+	// next brace, without rescanning an unfinished suffix for every placeholder.
+	const marker = /\$\{(\d+|ARGUMENTS|@):-|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)/g;
+	const lastBrace = content.lastIndexOf("}");
+	const argument = (target: string) =>
+		target === "@" || target === "ARGUMENTS" ? allArgs : args[parseInt(target, 10) - 1];
+	const parts: string[] = [];
+	let offset = 0;
+	for (let match = marker.exec(content); match; match = marker.exec(content)) {
+		const [, defaultTarget, sliceStart, sliceLength, simple] = match;
+		if (defaultTarget && marker.lastIndex > lastBrace) continue;
+		parts.push(content.slice(offset, match.index));
+		if (defaultTarget) {
+			const end = content.indexOf("}", marker.lastIndex);
+			parts.push(argument(defaultTarget) || content.slice(marker.lastIndex, end));
+			marker.lastIndex = end + 1;
+		} else if (sliceStart) {
+			// Arguments start at one. Treat zero as one for compatibility.
+			const start = Math.max(0, parseInt(sliceStart, 10) - 1);
+			const end = sliceLength ? start + parseInt(sliceLength, 10) : undefined;
+			parts.push(args.slice(start, end).join(" "));
+		} else {
+			parts.push(argument(simple) ?? "");
+		}
+		offset = marker.lastIndex;
+	}
+	parts.push(content.slice(offset));
+	return parts.join("");
 }
 
 function loadTemplateFromFile(

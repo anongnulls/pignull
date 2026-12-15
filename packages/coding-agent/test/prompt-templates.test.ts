@@ -25,6 +25,12 @@ import {
 // ============================================================================
 
 describe("substituteArgs", () => {
+	test("keeps default text literal, including placeholders and adjacent slices", () => {
+		expect(substituteArgs(`\${2:-$1 and $@}:\${@:1:1}`, ["one"])).toBe("$1 and $@:one");
+		expect(substituteArgs(`\${2:-line one\nline two} $1`, ["ok"])).toBe("line one\nline two ok");
+		expect(substituteArgs("${2:-unfinished $1", ["ok"])).toBe("${2:-unfinished ok");
+	});
+
 	test("should replace $ARGUMENTS with all args joined", () => {
 		expect(substituteArgs("Test: $ARGUMENTS", ["a", "b", "c"])).toBe("Test: a b c");
 	});

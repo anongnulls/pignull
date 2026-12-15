@@ -130,11 +130,12 @@ export function sanitizeIsolationSegment(raw: string, fallback = "default"): str
 	if (trimmed && SAFE_SEGMENT_RE.test(trimmed) && !trimmed.includes("..")) {
 		return trimmed;
 	}
-	const cleaned = trimmed
-		.replace(/[^a-zA-Z0-9._-]+/g, "-")
-		.replace(/\.{2,}/g, "-")
-		.replace(/^[-.]+|[-.]+$/g, "")
-		.slice(0, 48);
+	const normalized = trimmed.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/\.{2,}/g, "-");
+	let start = 0;
+	let end = normalized.length;
+	while (start < end && (normalized[start] === "-" || normalized[start] === ".")) start++;
+	while (end > start && (normalized[end - 1] === "-" || normalized[end - 1] === ".")) end--;
+	const cleaned = normalized.slice(start, Math.min(end, start + 48));
 	const digest = createHash("sha256").update(raw).digest("hex").slice(0, 8);
 	const prefix = cleaned || fallback;
 	return `${prefix}-${digest}`;
@@ -244,7 +245,9 @@ export function buildBareIsolatedEnv(options: BareIsolatedEnvOptions): Record<st
 	// PATH with <agentDir>/bin prepended
 	const hostPath = findHostEnvValue(hostEnv, "PATH", isWindows);
 	const binDir =
-		options.prependBinDir === null ? undefined : (options.prependBinDir ?? join(resolvePignullAgentDir(hostEnv), "bin"));
+		options.prependBinDir === null
+			? undefined
+			: (options.prependBinDir ?? join(resolvePignullAgentDir(hostEnv), "bin"));
 	if (binDir) {
 		const pathParts = hostPath ? hostPath.split(delimiter).filter(Boolean) : [];
 		env.PATH = pathParts[0] === binDir ? pathParts.join(delimiter) : [binDir, ...pathParts].join(delimiter);

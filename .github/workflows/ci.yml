@@ -64,7 +64,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.19.0"
+          node-version: "22.24.0"
+
+      - name: Audit every tracked npm lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z -- ':(glob)**/package-lock.json' |
+            while IFS= read -r -d '' lock; do
+              echo "Auditing $lock"
+              npm --prefix "$(dirname "$lock")" audit --audit-level=info --include=dev --include=optional --include=peer
+            done
 
       - name: Install from locked sources
         env:

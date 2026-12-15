@@ -17,6 +17,7 @@ import { formatReadLineRange } from "../src/core/tools/render-utils.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { readExportFixture } from "./export-html-fixture.ts";
 
 interface HtmlViewer {
 	formatReadLineRange: typeof formatReadLineRange;
@@ -26,9 +27,7 @@ interface HtmlViewer {
 
 // Runs the exported viewer's real data loading and renderers, stopping before DOM initialization.
 function loadHtmlViewer(html: string): HtmlViewer {
-	const sessionData = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
-	const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1];
-	if (!sessionData || !script) throw new Error("Missing exported session data or viewer script");
+	const { sessionData, viewer: script } = readExportFixture(html);
 	return runInNewContext(
 		script.replace(
 			"marked.use({",

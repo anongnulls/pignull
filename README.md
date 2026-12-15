@@ -11,7 +11,7 @@ A Node.js coding agent for interactive terminal sessions, one-shot prompts, JSON
 ## Install and build from source
 
 Requirements:
-- Git, Bash, `just` 1.59.0, Node.js 22.19.0+, `npm`, and a C compiler (`clang` on macOS, `gcc` on Linux).
+- Git, Bash, `just` 1.59.0, a [patched Node.js release](docs/INSTALL.md#all-platforms) (CI uses 22.24.0), `npm`, and a C compiler (`clang` on macOS, `gcc` on Linux).
 - macOS: Xcode Command Line Tools and `sandbox-exec`.
 - Linux: GCC, `iproute2`, `util-linux`, `strace`, and unprivileged user/network namespaces for runtime tests; on Debian/Ubuntu, also `pkg-config` and `libxcb1-dev` for the native clipboard helper (plus `xvfb` and `xclip` for native clipboard tests).
 

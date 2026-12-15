@@ -6,9 +6,17 @@ import { theme } from "../theme/theme.ts";
  * Format: "+123 content" or "-123 content" or " 123 content" or "     ..."
  */
 function parseDiffLine(line: string): { prefix: string; lineNum: string; content: string } | null {
-	const match = line.match(/^([+-\s])(\s*\d*)\s(.*)$/);
-	if (!match) return null;
-	return { prefix: match[1], lineNum: match[2], content: match[3] };
+	const header = /^([+\s-])(\s*)(\d*)/.exec(line);
+	if (!header) return null;
+	let separator = header[0].length;
+	if (!/\s/.test(line.charAt(separator))) {
+		// An unnumbered line uses the last space of the padding as its separator.
+		if (!header[2]) return null;
+		separator = header[2].length;
+	}
+	const content = line.slice(separator + 1);
+	if (/[\r\n\u2028\u2029]/.test(content)) return null;
+	return { prefix: header[1], lineNum: line.slice(1, separator), content };
 }
 
 /**

@@ -192,13 +192,21 @@ export interface ParsedSkillBlock {
  * Returns null if the text doesn't contain a skill block.
  */
 export function parseSkillBlock(text: string): ParsedSkillBlock | null {
-	const match = text.match(/^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]+))?$/);
-	if (!match) return null;
+	const header = /^<skill name="([^"]+)" location="([^"]+)">\n/.exec(text);
+	if (!header) return null;
+	const start = header[0].length;
+	const closing = "\n</skill>";
+	const separator = `${closing}\n\n`;
+	// A closing tag inside the skill is literal unless it separates a user message or ends the block.
+	const split = text.indexOf(separator, start);
+	const hasMessage = split !== -1 && split + separator.length < text.length;
+	const end = hasMessage ? split : text.length - closing.length;
+	if (end < start || !text.startsWith(closing, end)) return null;
 	return {
-		name: match[1],
-		location: match[2],
-		content: match[3],
-		userMessage: match[4]?.trim() || undefined,
+		name: header[1],
+		location: header[2],
+		content: text.slice(start, end),
+		userMessage: hasMessage ? text.slice(split + separator.length).trim() || undefined : undefined,
 	};
 }
 

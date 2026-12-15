@@ -50,6 +50,7 @@ import {
 	type OpenRouterUsageAccounting,
 } from "../utils/openrouter-cost.ts";
 import { getAmbientProviderEnvValue, getProviderEnvValue } from "../utils/provider-env.ts";
+import { providerHostname } from "../utils/provider-host.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { type ServerSentEvent, SseDecoder } from "../utils/sse.ts";
@@ -194,7 +195,7 @@ function shouldUseServerSideFallbackBeta(model: Model<"anthropic-messages">): bo
 }
 
 function getAnthropicCompat(model: Model<"anthropic-messages">) {
-	const isOpenRouter = model.provider === "openrouter" || model.baseUrl.includes("openrouter.ai");
+	const isOpenRouter = isOpenRouterModel(model);
 	return {
 		supportsEagerToolInputStreaming: model.compat?.supportsEagerToolInputStreaming ?? true,
 		supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? true,
@@ -209,7 +210,8 @@ function getAnthropicCompat(model: Model<"anthropic-messages">) {
 		// Gateways that drop unknown request fields would silently turn a `continue` into a request
 		// without the earlier conversation, so the default is limited to Anthropic's own endpoint.
 		// Widen or remove this restriction once proxies generally forward the `thread` field.
-		supportsMessageThreads: model.compat?.supportsMessageThreads ?? model.baseUrl.includes("api.anthropic.com"),
+		supportsMessageThreads:
+			model.compat?.supportsMessageThreads ?? providerHostname(model.baseUrl) === "api.anthropic.com",
 	};
 }
 

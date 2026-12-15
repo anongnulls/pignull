@@ -6,10 +6,11 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server } from "node:http";
 import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
+import { oauthFailureReason, sendOAuthPage } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
 
 // every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
@@ -76,7 +77,7 @@ function authorizationResultFromManualInput(input: string, expectedState: string
 		throw new Error(`The pasted callback URL must start with ${REDIRECT_URI}`);
 	}
 	const error = url.searchParams.get("error");
-	if (error) throw new Error(`ChatGPT authorization failed: ${error}`);
+	if (error) throw new Error(`ChatGPT authorization failed: ${oauthFailureReason(error)}`);
 	return authorizationResultFromCallback(url, expectedState);
 }
 
@@ -92,11 +93,6 @@ function isLoopbackHostHeader(raw: string | undefined): boolean {
 	return match !== null && (match[1] === "localhost" || match[1] === "127.0.0.1");
 }
 
-function sendHtml(response: ServerResponse, status: number, body: string): void {
-	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
-	response.end(body);
-}
-
 function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 	return new Promise((resolve, reject) => {
 		let resolveResult!: (result: AuthorizationResult) => void;
@@ -109,17 +105,17 @@ function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 		const server = createServer((request, response) => {
 			try {
 				if (!isLoopbackHostHeader(request.headers.host)) {
-					sendHtml(response, 403, oauthErrorHtml("Forbidden host header."));
+					sendOAuthPage(response, 403, oauthErrorHtml("Forbidden host header."));
 					return;
 				}
 				const rawUrl = request.url || "";
 				if (!URL.canParse(rawUrl, REDIRECT_URI)) {
-					sendHtml(response, 400, oauthErrorHtml("Malformed callback URL."));
+					sendOAuthPage(response, 400, oauthErrorHtml("Malformed callback URL."));
 					return;
 				}
 				const url = new URL(rawUrl, REDIRECT_URI);
 				if (url.pathname !== CALLBACK_PATH) {
-					sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
+					sendOAuthPage(response, 404, oauthErrorHtml("Callback route not found."));
 					return;
 				}
 
@@ -127,30 +123,38 @@ function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 				// cannot abort an in-flight sign-in flow.
 				const state = url.searchParams.get("state");
 				if (!state || state !== expectedState) {
-					sendHtml(response, 400, oauthErrorHtml("State mismatch."));
+					sendOAuthPage(response, 400, oauthErrorHtml("State mismatch."));
 					return;
 				}
 
 				const error = url.searchParams.get("error");
 				if (error) {
-					sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
-					rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
+					const description = oauthFailureReason(error);
+					sendOAuthPage(response, 400, oauthErrorHtml("ChatGPT was not connected.", description));
+					rejectResult(new Error(`ChatGPT authorization failed: ${description}`));
 					return;
 				}
 
 				let authorizationResult: AuthorizationResult;
 				try {
 					authorizationResult = authorizationResultFromCallback(url, expectedState);
-				} catch (error) {
-					const message = error instanceof Error ? error.message : "Invalid callback";
-					sendHtml(response, 400, oauthErrorHtml(message));
+				} catch {
+					sendOAuthPage(
+						response,
+						400,
+						oauthErrorHtml("The callback is missing an authorization code or issued client ID."),
+					);
 					return;
 				}
 
-				sendHtml(response, 200, oauthSuccessHtml("ChatGPT authentication completed. You can close this window."));
+				sendOAuthPage(
+					response,
+					200,
+					oauthSuccessHtml("ChatGPT authentication completed. You can close this window."),
+				);
 				resolveResult(authorizationResult);
 			} catch {
-				sendHtml(response, 500, oauthErrorHtml("Internal error while processing the callback."));
+				sendOAuthPage(response, 500, oauthErrorHtml("Internal error while processing the callback."));
 			}
 		});
 

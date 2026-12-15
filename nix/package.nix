@@ -1,5 +1,6 @@
 {
   autoPatchelfHook,
+  callPackages,
   fd,
   importNpmLock,
   lib,
@@ -14,7 +15,14 @@
 }:
 
 let
-  nodejs = nodejs_22;
+  nodejs =
+    assert lib.assertMsg (lib.versionAtLeast nodejs_22.version "22.24.0")
+      "pignull requires Node.js 22.24.0 or a newer 22.x release";
+    nodejs_22;
+  # Use the same Node release for node-gyp and headers as for the runtime.
+  npmConfigHook = importNpmLock.npmConfigHook.override {
+    callPackages = path: args: callPackages path (args // { inherit nodejs; });
+  };
   packageJson = lib.importJSON (source + "/packages/coding-agent/package.json");
   # Install only the coding agent's pinned runtime dependency tree.
   installLock = source + "/packages/coding-agent/install-lock";
@@ -29,7 +37,7 @@ let
 
     nativeBuildInputs = [
       nodejs
-      importNpmLock.npmConfigHook
+      npmConfigHook
     ];
 
     # stdenv supplies the host compiler and Darwin SDK. Linux also needs XCB headers.
@@ -93,7 +101,7 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     nodejs
-    importNpmLock.npmConfigHook
+    npmConfigHook
     makeWrapper
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];

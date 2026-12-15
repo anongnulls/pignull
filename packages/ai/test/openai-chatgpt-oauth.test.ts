@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+type CallbackHandler = (
+	request: { headers: { host: string }; url: string; method: string },
+	response: { writeHead: (status: number, headers: Record<string, string>) => void; end: (body: string) => void },
+) => void;
+const callbackServer = vi.hoisted(() => ({ handle: undefined as CallbackHandler | undefined }));
+
 vi.mock("node:http", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:http")>();
 	return {
 		...actual,
-		createServer: vi.fn(() => {
+		createServer: vi.fn((handle: CallbackHandler) => {
+			callbackServer.handle = handle;
 			const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
 			return {
 				once(event: string, fn: (...args: unknown[]) => void) {
@@ -106,6 +113,39 @@ function connectedCredential(): OAuthCredential {
 describe("OpenAI ChatGPT OAuth", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
+	});
+
+	it("keeps unknown callback error details out of the browser and login diagnostics", async () => {
+		const exchange = stubTokenEndpoint(tokenResponse());
+		const response = { writeHead: vi.fn(), end: vi.fn() };
+		const interaction = loginInteraction({
+			onAuthorize: (url) => {
+				const callback = new URL(url.searchParams.get("redirect_uri") ?? "");
+				callback.searchParams.set("state", url.searchParams.get("state") ?? "");
+				callback.searchParams.set("error", "private-note-42");
+				callbackServer.handle?.({ headers: { host: callback.host }, url: callback.href, method: "GET" }, response);
+			},
+		});
+		await expect(openaiChatGPTOAuth.login(interaction, { getDeviceId: () => DEVICE_ID })).rejects.toThrow(
+			"ChatGPT authorization failed: Please try signing in again.",
+		);
+		expect(response.writeHead).toHaveBeenCalledWith(
+			400,
+			expect.objectContaining({ "referrer-policy": "no-referrer", "cache-control": "no-store" }),
+		);
+		expect(response.end).toHaveBeenCalledWith(expect.stringContaining("ChatGPT was not connected."));
+		expect(response.end.mock.calls[0][0]).not.toContain("private-note-42");
+		expect(exchange).not.toHaveBeenCalled();
+	});
+
+	it("uses fixed messages for error callbacks pasted manually", async () => {
+		const exchange = stubTokenEndpoint(tokenResponse());
+		const interaction = loginInteraction();
+		interaction.prompt = async () => "http://127.0.0.1:1455/auth/callback?error=private-note-42";
+		await expect(openaiChatGPTOAuth.login(interaction, { getDeviceId: () => DEVICE_ID })).rejects.toThrow(
+			"ChatGPT authorization failed: Please try signing in again.",
+		);
+		expect(exchange).not.toHaveBeenCalled();
 	});
 
 	it("registers a user-owned client and stores its issued ID and granted scopes", async () => {

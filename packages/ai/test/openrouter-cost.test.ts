@@ -17,6 +17,13 @@ describe("isOpenRouterModel", () => {
 	it("recognizes both the built-in provider and custom providers using OpenRouter's endpoint", () => {
 		expect(isOpenRouterModel({ provider: "openrouter", baseUrl: "https://example.com" })).toBe(true);
 		expect(isOpenRouterModel({ provider: "openrouter-work", baseUrl: "https://openrouter.ai/api/v1" })).toBe(true);
+		expect(isOpenRouterModel({ provider: "custom", baseUrl: "https://US.OPENROUTER.AI.:443/api" })).toBe(true);
+		expect(isOpenRouterModel({ provider: "custom", baseUrl: "https://example.test/?model=openrouter.ai" })).toBe(
+			false,
+		);
+		expect(isOpenRouterModel({ provider: "custom", baseUrl: "https://otheropenrouter.ai/api" })).toBe(false);
+		expect(isOpenRouterModel({ provider: "custom", baseUrl: "ftp://openrouter.ai" })).toBe(false);
+		expect(isOpenRouterModel({ provider: "custom", baseUrl: "/openrouter.ai/api" })).toBe(false);
 		expect(isOpenRouterModel({ provider: "custom", baseUrl: "https://example.com/v1" })).toBe(false);
 	});
 });

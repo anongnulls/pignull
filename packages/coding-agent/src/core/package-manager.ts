@@ -2014,13 +2014,10 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	private parseNpmSpec(spec: string): { name: string; version?: string } {
-		const match = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/);
-		if (!match) {
-			return { name: spec };
-		}
-		const name = match[1] ?? spec;
-		const version = match[2];
-		return { name, version };
+		// Skip a leading scope marker. The remainder can itself be an npm alias.
+		const separator = spec.indexOf("@", 1);
+		if (separator < 0 || separator === spec.length - 1) return { name: spec };
+		return { name: spec.slice(0, separator), version: spec.slice(separator + 1) };
 	}
 
 	private assertProjectTrustedForScope(scope: SourceScope): void {
@@ -2144,16 +2141,27 @@ export class DefaultPackageManager implements PackageManager {
 		await this.runNpmCommand(args);
 	}
 
+	private getGitPackageRef(source: GitSource): string | undefined {
+		const ref = source.ref;
+		// Only a single revision is supported. In particular, checkout treats "--"
+		// as the start of paths and fetch accepts refspecs with local destinations.
+		if (ref && (ref.startsWith("-") || ref.startsWith("+") || /[\s:*^?~]/.test(ref) || ref.includes(".."))) {
+			throw new Error("Git package ref must be a branch, tag or commit.");
+		}
+		return ref;
+	}
+
 	private async installGit(source: GitSource, scope: SourceScope): Promise<void> {
 		if (isOfflineModeEnabled()) {
 			throw new Error(
 				`Package installation is offline by default. Refusing remote git install for "${source.repo}". Set PIGNULL_ALLOW_PACKAGE_NETWORK=1 to opt in.`,
 			);
 		}
+		const ref = this.getGitPackageRef(source);
 		const targetDir = this.getGitInstallPath(source, scope);
 		if (existsSync(targetDir)) {
-			if (source.ref) {
-				await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
+			if (ref) {
+				await this.ensureGitRef(targetDir, ["fetch", "--", "origin", ref], "FETCH_HEAD");
 				return;
 			}
 			const target = await this.getLocalGitUpdateTarget(targetDir);
@@ -2168,9 +2176,9 @@ export class DefaultPackageManager implements PackageManager {
 		rmSync(this.getGitUpdateMarkerPath(targetDir), { force: true });
 
 		try {
-			await this.runCommand("git", ["clone", source.repo, targetDir]);
-			if (source.ref) {
-				await this.runCommand("git", ["checkout", source.ref], { cwd: targetDir });
+			await this.runCommand("git", ["clone", "--", source.repo, targetDir]);
+			if (ref) {
+				await this.runCommand("git", ["checkout", ref, "--"], { cwd: targetDir });
 			}
 			const packageJsonPath = join(targetDir, "package.json");
 			if (existsSync(packageJsonPath)) {
@@ -2190,8 +2198,9 @@ export class DefaultPackageManager implements PackageManager {
 			return;
 		}
 
-		if (source.ref) {
-			await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
+		const ref = this.getGitPackageRef(source);
+		if (ref) {
+			await this.ensureGitRef(targetDir, ["fetch", "--", "origin", ref], "FETCH_HEAD");
 			return;
 		}
 

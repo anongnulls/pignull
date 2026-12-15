@@ -248,7 +248,7 @@ export interface ImageLineExtent {
 export function getImageLineExtent(line: string): ImageLineExtent | undefined {
 	const kittyStart = line.indexOf(KITTY_PREFIX);
 	if (kittyStart !== -1) {
-		const controls = /\x1b_G([^;]*);/.exec(line)?.[1] ?? "";
+		const controls = getKittyHeader(line, kittyStart)?.controls ?? "";
 		const columnValue = /(?:^|,)c=(\d+)(?:,|$)/.exec(controls)?.[1];
 		const columns =
 			columnValue === undefined
@@ -432,13 +432,21 @@ export function getMaxKittyImageRows(): number {
 	return maxKittyImageRows;
 }
 
+function getKittyHeader(line: string, start = line.indexOf(KITTY_PREFIX)) {
+	if (start === -1) return undefined;
+	const controlsStart = start + KITTY_PREFIX.length;
+	const end = line.indexOf(";", controlsStart);
+	if (end === -1) return undefined;
+	return { start, controls: line.slice(controlsStart, end), payloadStart: end + 1 };
+}
+
 function getRegisteredKittyImageMetadataFromControls(controls: string): RegisteredKittyImageMetadata | undefined {
 	const imageId = /(?:^|,)i=(\d+)(?:,|$)/.exec(controls)?.[1];
 	return imageId === undefined ? undefined : kittyImageMetadata.get(Number.parseInt(imageId, 10));
 }
 
 function getRegisteredKittyImageMetadata(line: string): RegisteredKittyImageMetadata | undefined {
-	const controls = /\x1b_G([^;]*);/.exec(line)?.[1];
+	const controls = getKittyHeader(line)?.controls;
 	return controls === undefined ? undefined : getRegisteredKittyImageMetadataFromControls(controls);
 }
 
@@ -487,7 +495,7 @@ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
 
 /** Read the number of rows covered by an image placement without scanning its payload. */
 export function getKittyImagePlacementRows(line: string): number | undefined {
-	const controls = /\x1b_G([^;]*);/.exec(line)?.[1];
+	const controls = getKittyHeader(line)?.controls;
 	if (controls === undefined) return undefined;
 	const explicitRows = getExplicitKittyImageRows(controls);
 	if (explicitRows !== undefined) return explicitRows;
@@ -496,13 +504,13 @@ export function getKittyImagePlacementRows(line: string): number | undefined {
 
 /** Build a placement-only command for an image line emitted by {@link renderImage}. */
 export function getKittyImagePlacement(line: string): KittyImagePlacement | undefined {
-	const match = /\x1b_G([^;]*);/.exec(line);
-	if (!match) return undefined;
-	const metadata = getRegisteredKittyImageMetadataFromControls(match[1]);
+	const header = getKittyHeader(line);
+	if (!header) return undefined;
+	const metadata = getRegisteredKittyImageMetadataFromControls(header.controls);
 	if (!metadata) return undefined;
 
-	let commandStart = match.index;
-	let commandControls = match[1];
+	let commandStart = header.start;
+	let commandControls = header.controls;
 	let transmissionEnd: number;
 	while (true) {
 		const terminator = line.indexOf("\x1b\\", commandStart + KITTY_PREFIX.length);
@@ -516,33 +524,33 @@ export function getKittyImagePlacement(line: string): KittyImagePlacement | unde
 		commandControls = line.slice(commandStart + KITTY_PREFIX.length, controlsEnd);
 	}
 
-	const controls = match[1]
+	const controls = header.controls
 		.split(",")
 		.filter((control) => KITTY_PLACEMENT_CONTROL_KEYS.has(control.split("=", 1)[0] ?? ""));
 	const sequence = `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`;
 	return {
 		imageId: metadata.imageId,
 		transmissionGeneration: metadata.transmissionGeneration,
-		transmissionBytes: transmissionEnd - match.index,
+		transmissionBytes: transmissionEnd - header.start,
 		estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
-		rows: getKittyImageRowsFromControls(match[1], metadata.rows),
+		rows: getKittyImageRowsFromControls(header.controls, metadata.rows),
 		sequence,
-		replacementLine: `${line.slice(0, match.index)}${sequence}${line.slice(transmissionEnd)}`,
+		replacementLine: `${line.slice(0, header.start)}${sequence}${line.slice(transmissionEnd)}`,
 	};
 }
 
 export function cropKittyImageLine(line: string, hiddenRows: number, visibleRows: number): string {
 	const metadata = getKittyImageMetadata(line);
-	const match = /\x1b_G([^;]*);/.exec(line);
-	if (!metadata || !match || hiddenRows < 0 || hiddenRows >= metadata.rows || visibleRows <= 0) return line;
+	const header = getKittyHeader(line);
+	if (!metadata || !header || hiddenRows < 0 || hiddenRows >= metadata.rows || visibleRows <= 0) return line;
 	const croppedRows = Math.min(visibleRows, metadata.rows - hiddenRows);
 	if (hiddenRows === 0 && croppedRows === metadata.rows) return line;
 	const sourceY = Math.floor((metadata.heightPx * hiddenRows) / metadata.rows);
 	const sourceEnd = Math.ceil((metadata.heightPx * (hiddenRows + croppedRows)) / metadata.rows);
 	const sourceHeight = Math.max(1, Math.min(metadata.heightPx, sourceEnd) - sourceY);
-	const controls = match[1].split(",").filter((control) => !/^[yhr]=/.test(control));
+	const controls = header.controls.split(",").filter((control) => !/^[yhr]=/.test(control));
 	controls.push(`y=${sourceY}`, `h=${sourceHeight}`, `r=${croppedRows}`);
-	return `${line.slice(0, match.index)}\x1b_G${controls.join(",")};${line.slice(match.index + match[0].length)}`;
+	return `${line.slice(0, header.start)}\x1b_G${controls.join(",")};${line.slice(header.payloadStart)}`;
 }
 
 function chooseLessDistortedCellCount(upperCount: number, idealCount: number): number {

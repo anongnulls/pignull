@@ -13,7 +13,7 @@ node -p 'process.platform + " " + process.version'
 npm --version
 ```
 
-Check that Node.js reports `android` and version 22.19 or later, and that npm is available. If npm is missing, install the npm package supplied by your Termux repository. The native desktop terminal helpers target other platforms.
+Check that Node.js reports `android` and a [supported patch level](../../../docs/INSTALL.md#all-platforms), and that npm is available. If npm is missing, install the npm package supplied by your Termux repository. The native desktop terminal helpers target other platforms.
 
 Follow the [source build instructions](../../../README.md). For example, from a directory where you want to keep the checkout, run the following commands.
 

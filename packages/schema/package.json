@@ -46,7 +46,7 @@
 		"directory": "packages/schema"
 	},
 	"engines": {
-		"node": ">=22.19.0"
+		"node": "^22.24.0 || ^24.24.0 || >=26.15.0"
 	},
 	"devDependencies": {
 		"@cfworker/json-schema": "4.1.1",

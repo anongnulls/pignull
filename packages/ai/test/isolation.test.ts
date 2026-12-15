@@ -60,6 +60,13 @@ describe("isolation helpers", () => {
 		expect(traversal).toMatch(/^evil-name-[a-f0-9]{8}$/);
 	});
 
+	it("trims punctuation before limiting the isolated directory prefix", () => {
+		expect(sanitizeIsolationSegment("-.Team A.-")).toMatch(/^Team-A-[a-f0-9]{8}$/);
+		expect(sanitizeIsolationSegment("---", "local")).toMatch(/^local-[a-f0-9]{8}$/);
+		expect(sanitizeIsolationSegment(`.${"x".repeat(60)}.`)).toMatch(/^x{48}-[a-f0-9]{8}$/);
+		expect(sanitizeIsolationSegment("team-")).toBe("team-");
+	});
+
 	it.skipIf(process.platform === "win32").each(["mcp", "providers"])(
 		"rejects redirected %s profiles before creating or changing any target",
 		(group) => {

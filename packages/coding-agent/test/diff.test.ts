@@ -6,6 +6,11 @@ import { stripAnsi } from "../src/utils/ansi.ts";
 describe("renderDiff", () => {
 	beforeAll(() => initTheme("dark"));
 
+	it("distinguishes padded numbers from unnumbered content and keeps indentation", () => {
+		const lines = ["+   14   text", "     ...", "+    123", "+ plain", "-123"];
+		expect(stripAnsi(renderDiff(lines.join("\n")))).toBe(lines.join("\n"));
+	});
+
 	it.each([
 		{
 			name: "text is inserted at the start of a line",

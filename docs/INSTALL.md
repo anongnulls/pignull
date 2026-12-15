@@ -9,7 +9,7 @@
 ### All platforms
 - Git and Bash
 - `just` **1.59.0**
-- Node.js **22.19.0** or later, and `npm`
+- Node.js and `npm`. Use the latest security patch for a supported Node.js line. The [December 2026 security fixes](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases) require at least **22.24.0** on 22.x, **24.24.0** on 24.x, or **26.15.0** on 26.x. Newer major releases are also accepted.
 - A C compiler (`clang` on macOS, `gcc`/`cc` on Linux)
 - Network access during `just install` to fetch locked npm dependencies
 - Optional search executables on `PATH`: `rg` (ripgrep) and `fd` (automatic downloads are disabled)

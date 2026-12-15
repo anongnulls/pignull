@@ -90,7 +90,7 @@ describe.sequential("OAuth callback server", () => {
 	it("shows completion failures on the page and rejects the wait", async () => {
 		const server = await start<string>({
 			complete: async () => {
-				throw new Error("token exchange failed");
+				throw new Error("token exchange failed: private-note-42");
 			},
 		});
 		const failure = await page(
@@ -99,7 +99,8 @@ describe.sequential("OAuth callback server", () => {
 		expect(failure.status).toBe(502);
 		expect(failure.body).toContain("Example sign-in failed.");
 		expect(failure.body).toContain("token exchange failed");
-		await expect(server.wait()).rejects.toThrow("token exchange failed");
+		expect(failure.body).not.toContain("private-note-42");
+		await expect(server.wait()).rejects.toThrow("token exchange failed: private-note-42");
 	});
 
 	it("rejects the wait when the provider redirects with an error", async () => {
@@ -108,14 +109,29 @@ describe.sequential("OAuth callback server", () => {
 			await nativeFetch(
 				callbackUrl(server.redirectUri, {
 					error: "access_denied",
-					error_description: "User denied access",
+					error_description: "private-note-42",
 					state: "expected-state",
 				}),
 			),
 		);
 		expect(failure.status).toBe(400);
 		expect(failure.body).toContain("User denied access");
+		expect(failure.body).not.toContain("private-note-42");
 		await expect(server.wait()).rejects.toThrow("Example authorization failed: User denied access");
+	});
+
+	it("keeps unfamiliar provider errors out of callback pages and diagnostics", async () => {
+		const server = await start<string>();
+		const response = await nativeFetch(
+			callbackUrl(server.redirectUri, { error: "private-note-42", state: "expected-state" }),
+		);
+		expect(response.status).toBe(400);
+		expect(await response.text()).not.toContain("private-note-42");
+		expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+		expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		await expect(server.wait()).rejects.toThrow("Example authorization failed: Please try signing in again.");
 	});
 
 	it("completes only the first callback", async () => {

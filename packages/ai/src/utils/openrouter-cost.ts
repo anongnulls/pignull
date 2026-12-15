@@ -1,4 +1,5 @@
 import type { Usage } from "../types.ts";
+import { isProviderDomain, providerHostname } from "./provider-host.ts";
 
 export interface OpenRouterUsageAccounting {
 	/** Amount charged to the user's OpenRouter account. */
@@ -23,7 +24,7 @@ function isValidCost(value: unknown): value is number {
 
 /** OpenRouter by provider ID, which survives baseUrl overrides, or by host, which covers regional endpoints. */
 export function isOpenRouterModel(model: { provider: string; baseUrl: string }): boolean {
-	return model.provider === "openrouter" || model.baseUrl.includes("openrouter.ai");
+	return model.provider === "openrouter" || isProviderDomain(providerHostname(model.baseUrl), "openrouter.ai");
 }
 
 /** Replace the catalog total with OpenRouter's billed cost when the response contains complete, valid accounting. */

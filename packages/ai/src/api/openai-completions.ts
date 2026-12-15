@@ -40,7 +40,6 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
-import { sdkFetch, STAINLESS_SCRUB_HEADERS } from "./sdk-fetch.ts";
 import {
 	applyOpenRouterReportedCost,
 	isOpenRouterModel,
@@ -52,6 +51,7 @@ import {
 	readOpenRouterNativeFinishReason,
 } from "../utils/openrouter-finish-reason.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { isProviderDomain, providerHostname } from "../utils/provider-host.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -85,6 +85,7 @@ import {
 	parseOpenAIReasoningDetail,
 } from "./openai-completions-reasoning.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
+import { STAINLESS_SCRUB_HEADERS, sdkFetch } from "./sdk-fetch.ts";
 import {
 	buildBaseOptions,
 	clampThinkingBudgetToAnswerRoom,
@@ -748,7 +749,7 @@ function buildParams(
 	const supportsPromptCacheKey =
 		promptCacheKeyMode === "enabled" ||
 		(promptCacheKeyMode === "auto" &&
-			(model.baseUrl.includes("api.openai.com") ||
+			(providerHostname(model.baseUrl) === "api.openai.com" ||
 				(cacheRetention === "long" && compat.supportsLongCacheRetention)));
 
 	const params: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
@@ -1543,54 +1544,47 @@ function mapStopReason(reason: ChatCompletionChunk.Choice["finish_reason"] | str
  */
 function detectCompat(model: Model<"openai-completions">): ResolvedOpenAICompletionsCompat {
 	const provider = model.provider;
-	const baseUrl = model.baseUrl;
+	const host = providerHostname(model.baseUrl);
 
 	const isZai =
-		provider === "zai" ||
-		provider === "zai-coding-cn" ||
-		baseUrl.includes("api.z.ai") ||
-		baseUrl.includes("open.bigmodel.cn");
-	const isTogether =
-		provider === "together" || baseUrl.includes("api.together.ai") || baseUrl.includes("api.together.xyz");
-	const isMoonshot = provider === "moonshotai" || provider === "moonshotai-cn" || baseUrl.includes("api.moonshot.");
-	const isOpenRouter = provider === "openrouter" || baseUrl.includes("openrouter.ai");
-	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || baseUrl.includes("api.cloudflare.com");
-	const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
-	const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
-	const isAntLing = provider === "ant-ling" || baseUrl.includes("api.ant-ling.com");
-	const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
-	const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
+		provider === "zai" || provider === "zai-coding-cn" || host === "api.z.ai" || host === "open.bigmodel.cn";
+	const isTogether = provider === "together" || host === "api.together.ai" || host === "api.together.xyz";
+	const isMoonshot =
+		provider === "moonshotai" ||
+		provider === "moonshotai-cn" ||
+		host === "api.moonshot.ai" ||
+		host === "api.moonshot.cn";
+	const isOpenRouter = isOpenRouterModel(model);
+	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || host === "api.cloudflare.com";
+	const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || host === "gateway.ai.cloudflare.com";
+	const isNvidia = provider === "nvidia" || host === "integrate.api.nvidia.com";
+	const isAntLing = provider === "ant-ling" || host === "api.ant-ling.com";
+	const isCerebras = provider === "cerebras" || isProviderDomain(host, "cerebras.ai");
+	const isDeepSeek = provider === "deepseek" || isProviderDomain(host, "deepseek.com");
+	const isGrok = provider === "xai" || host === "api.x.ai";
+	const isChutes = isProviderDomain(host, "chutes.ai");
 
 	const isNonStandard =
 		isNvidia ||
 		isCerebras ||
-		provider === "xai" ||
-		baseUrl.includes("api.x.ai") ||
+		isGrok ||
 		isTogether ||
-		baseUrl.includes("chutes.ai") ||
+		isChutes ||
 		isDeepSeek ||
 		isZai ||
 		isMoonshot ||
 		provider === "opencode" ||
-		baseUrl.includes("opencode.ai") ||
+		isProviderDomain(host, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
 		isAntLing;
 
 	const useMaxTokens =
-		baseUrl.includes("chutes.ai") ||
-		isDeepSeek ||
-		isMoonshot ||
-		isCloudflareAiGateway ||
-		isTogether ||
-		isNvidia ||
-		isAntLing ||
-		isZai;
+		isChutes || isDeepSeek || isMoonshot || isCloudflareAiGateway || isTogether || isNvidia || isAntLing || isZai;
 
-	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
 	// The developer role is OpenAI's. Other hosts' chat templates often reject it (#10741),
 	// and every host accepts system, so only OpenAI's own API gets developer by default.
-	const isOpenAI = provider === "openai" || baseUrl.includes("api.openai.com");
+	const isOpenAI = provider === "openai" || host === "api.openai.com";
 	const cacheControlFormat = provider === "openrouter" && model.id.startsWith("anthropic/") ? "anthropic" : undefined;
 
 	return {

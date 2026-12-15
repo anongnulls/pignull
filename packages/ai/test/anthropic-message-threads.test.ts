@@ -229,6 +229,18 @@ afterEach(() => {
 });
 
 describe("Anthropic message threads", () => {
+	it.each([
+		["https://API.ANTHROPIC.COM:443/v1", true],
+		["https://gateway.example.test/api.anthropic.com", false],
+		["https://api.anthropic.com.example.test/v1", false],
+	] as const)("infers thread support from the hostname of %s", async (baseUrl, enabled) => {
+		const h = harness();
+		await turn(h, [user("first")], { model: { ...baseModel, baseUrl } });
+		expect(h.requests).toHaveLength(1);
+		expect(threadOf(h.requests[0])?.type).toBe(enabled ? "create" : undefined);
+		expect(h.requests[0].betas.includes(THREADS_BETA)).toBe(enabled);
+	});
+
 	it("creates a thread, then continues it with only the new messages", async () => {
 		const h = harness();
 		const messages = [user("first")];

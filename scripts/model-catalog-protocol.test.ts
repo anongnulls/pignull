@@ -71,6 +71,22 @@ test("serves Pi user agents the catalog for their version", () => {
 	});
 });
 
+test("allows spacing in platform fields and ignores incomplete user agents", () => {
+	const url = "https://example.test/models";
+	for (const agent of ["pi/1.2.3 (linux;arm64)", "Pi/1.2.3 (linux;  node/v22;\tarm64)"]) {
+		assert.deepEqual(parseModelCatalogRequest(url, agent), {
+			kind: "catalog",
+			piVersion: "1.2.3",
+			representation: "legacy",
+		});
+	}
+	assert.deepEqual(parseModelCatalogRequest(url, "pi/1.2.3 (linux; "), {
+		kind: "catalog",
+		piVersion: undefined,
+		representation: "legacy",
+	});
+});
+
 test("serves explicit and unversioned catalog requests", () => {
 	assert.deepEqual(
 		parseModelCatalogRequest("https://pi.dev/api/models?pi-version=0.83.0", "pi/0.85.1 (linux; node/v22.0.0; x64)"),

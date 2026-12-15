@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import type { AnthropicMessagesCompat, Api, Model, OpenAICompletionsCompat } from "@earendil-works/pi-ai/compat";
 import { getApiProvider, getModels, getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
@@ -60,8 +60,9 @@ describe("ModelRegistry", () => {
 		return registry.getAll().filter((m) => m.provider === provider);
 	}
 
-	function toShPath(value: string): string {
-		return value.replace(/\\/g, "/").replace(/"/g, '\\"');
+	// Pass fixture paths as data so the command text stays independent of the temporary directory.
+	function useShellFile(file: string): void {
+		vi.stubEnv("PI_TEST_FILE", file.split(sep).join("/"));
 	}
 
 	/** Create a baseUrl-only override (no custom models) */
@@ -1816,8 +1817,8 @@ describe("ModelRegistry", () => {
 				const counterFile = join(tempDir, "counter");
 				writeFileSync(counterFile, "0");
 
-				const counterPath = toShPath(counterFile);
-				const command = `!sh -c 'count=$(cat "${counterPath}"); echo $((count + 1)) > "${counterPath}"; echo "key-value"'`;
+				useShellFile(counterFile);
+				const command = `!sh -c 'count=$(cat "$PI_TEST_FILE"); echo $((count + 1)) > "$PI_TEST_FILE"; echo "key-value"'`;
 				writeRawModelsJson({
 					"custom-provider": providerWithApiKey(command),
 				});
@@ -1835,8 +1836,8 @@ describe("ModelRegistry", () => {
 				const counterFile = join(tempDir, "counter");
 				writeFileSync(counterFile, "0");
 
-				const counterPath = toShPath(counterFile);
-				const command = `!sh -c 'count=$(cat "${counterPath}"); echo $((count + 1)) > "${counterPath}"; echo "key-value"'`;
+				useShellFile(counterFile);
+				const command = `!sh -c 'count=$(cat "$PI_TEST_FILE"); echo $((count + 1)) > "$PI_TEST_FILE"; echo "key-value"'`;
 				writeRawModelsJson({
 					"custom-provider": providerWithApiKey(command),
 				});
@@ -1870,8 +1871,8 @@ describe("ModelRegistry", () => {
 				const counterFile = join(tempDir, "counter");
 				writeFileSync(counterFile, "0");
 
-				const counterPath = toShPath(counterFile);
-				const command = `!sh -c 'count=$(cat "${counterPath}"); echo $((count + 1)) > "${counterPath}"; exit 1'`;
+				useShellFile(counterFile);
+				const command = `!sh -c 'count=$(cat "$PI_TEST_FILE"); echo $((count + 1)) > "$PI_TEST_FILE"; exit 1'`;
 				writeRawModelsJson({
 					"custom-provider": providerWithApiKey(command),
 				});
@@ -1988,8 +1989,8 @@ describe("ModelRegistry", () => {
 			test("provider auth status reports command apiKey values from models.json without executing them", async () => {
 				const counterFile = join(tempDir, "status-counter");
 				writeFileSync(counterFile, "0");
-				const counterPath = toShPath(counterFile);
-				const command = `!sh -c 'echo 1 > "${counterPath}"; echo key-value'`;
+				useShellFile(counterFile);
+				const command = `!sh -c 'echo 1 > "$PI_TEST_FILE"; echo key-value'`;
 				writeRawModelsJson({
 					"custom-provider": providerWithApiKey(command),
 				});
@@ -2036,8 +2037,8 @@ describe("ModelRegistry", () => {
 				const counterFile = join(tempDir, "counter");
 				writeFileSync(counterFile, "0");
 
-				const counterPath = toShPath(counterFile);
-				const command = `!sh -c 'count=$(cat "${counterPath}"); echo $((count + 1)) > "${counterPath}"; echo "key-value"'`;
+				useShellFile(counterFile);
+				const command = `!sh -c 'count=$(cat "$PI_TEST_FILE"); echo $((count + 1)) > "$PI_TEST_FILE"; echo "key-value"'`;
 				writeRawModelsJson({
 					"custom-provider": providerWithApiKey(command),
 				});
@@ -2075,11 +2076,11 @@ describe("ModelRegistry", () => {
 			test("getApiKeyAndHeaders resolves authHeader on every request", async () => {
 				const tokenFile = join(tempDir, "token");
 				writeFileSync(tokenFile, "token-1");
-				const tokenPath = toShPath(tokenFile);
+				useShellFile(tokenFile);
 
 				writeRawModelsJson({
 					"custom-provider": {
-						...providerWithApiKey(`!sh -c 'cat "${tokenPath}"'`),
+						...providerWithApiKey(`!sh -c 'cat "$PI_TEST_FILE"'`),
 						authHeader: true,
 					},
 				});
@@ -2108,11 +2109,11 @@ describe("ModelRegistry", () => {
 			test("getApiKeyAndHeaders resolves configured auth exactly once", async () => {
 				const counterFile = join(tempDir, "auth-counter");
 				writeFileSync(counterFile, "0");
-				const counterPath = toShPath(counterFile);
+				useShellFile(counterFile);
 				writeRawModelsJson({
 					"custom-provider": {
 						...providerWithApiKey(
-							`!sh -c 'count=$(cat "${counterPath}"); count=$((count + 1)); echo "$count" > "${counterPath}"; echo "token-$count"'`,
+							`!sh -c 'count=$(cat "$PI_TEST_FILE"); count=$((count + 1)); echo "$count" > "$PI_TEST_FILE"; echo "token-$count"'`,
 						),
 						authHeader: true,
 					},
@@ -2132,9 +2133,9 @@ describe("ModelRegistry", () => {
 			test("stored credentials bypass lower-priority configured auth commands", async () => {
 				const counterFile = join(tempDir, "fallback-counter");
 				writeFileSync(counterFile, "0");
-				const counterPath = toShPath(counterFile);
+				useShellFile(counterFile);
 				writeRawModelsJson({
-					"custom-provider": providerWithApiKey(`!sh -c 'echo 1 > "${counterPath}"; echo fallback-key'`),
+					"custom-provider": providerWithApiKey(`!sh -c 'echo 1 > "$PI_TEST_FILE"; echo fallback-key'`),
 				});
 				await authStorage.modify("custom-provider", async () => ({ type: "api_key", key: "stored-key" }));
 
