@@ -18,7 +18,7 @@ Create a key for the specific plan in your provider account. Run `/login`, choos
 
 | Subscription | Provider ID | Connect with |
 |---|---|---|
-| [Claude Pro or Max](#claude-pro-or-max) | `claude-code` | Signed-in Claude Code client on `PATH` and `PIGNULL_CLAUDE_CODE=1` |
+| [Claude Pro or Max](#claude-pro-or-max) | `claude-code` | Signed-in Claude Code client on `PATH` |
 | [ChatGPT plan](#chatgpt-plan) | `openai`, `openai-codex` | Sign in |
 | [GitHub Copilot](#github-copilot) | `github-copilot` | Sign in (requires `PIGNULL_GITHUB_COPILOT_CLIENT_ID`) |
 | [Google AI Ultra plan](#google-ai-ultra-plan) | `google-ai-ultra` | Sign in |
@@ -40,16 +40,16 @@ Install Claude Code separately and make sure `claude` is on your `PATH`. `pignul
 pignull auth login claude-code
 ```
 
-From a working directory you trust, enable the integration for one process:
+From a working directory you trust, select an alias:
 
 ```bash
-PIGNULL_CLAUDE_CODE=1 pignull --provider claude-code --model sonnet
+pignull --provider claude-code --model sonnet
 ```
 
-Choose `sonnet`, `opus` or `haiku`. You can inspect the aliases with `PIGNULL_CLAUDE_CODE=1 pignull --list-models claude-code`. A listing confirms the integration is enabled. Only the native client can confirm account access at task time. To resume a saved session, use the same environment from the same directory.
+Choose `sonnet`, `opus` or `haiku`. You can inspect the aliases with `pignull --list-models claude-code`. A successful login stores an empty `.login-completed` marker in the isolated profile. Listing models checks this marker without launching the client. If you already signed in with an older release, run the login command again or use `PIGNULL_CLAUDE_CODE=1` to list the aliases. Use `PIGNULL_CLAUDE_CODE=0` to disable the route. An explicit `PIGNULL_ALLOW_AMBIENT_AUTH=1` also allows tasks to use `CLAUDE_CODE_OAUTH_TOKEN` without a profile login. Sign-in and sign-out still target the isolated profile. Only the native client can confirm account access at task time. To resume a saved session, use the same environment from the same directory.
 
 ```bash
-PIGNULL_CLAUDE_CODE=1 pignull --resume
+pignull --resume
 ```
 
 The agent forwards user text and images received since the last assistant response. When the preceding reply completed successfully through Claude Code and includes a native session ID, the next request resumes a fork of that native session. Custom system prompts and history from other providers do not transfer. Restate any context needed after a provider switch.

@@ -4,6 +4,8 @@
 >
 > **100% Source-Only / Zero Prebuilt Binaries / No Official npm, PyPI, crates.io, or Homebrew Packages:** The only canonical source is `https://github.com/tenignull/pignull`. Never install prebuilt binaries or third-party registry packages claiming to be `pignull`. Verify signed Git commits and tags locally with `git verify-commit` / `git verify-tag` against SSH signing key fingerprint `SHA256:yJPC2aYXhYq53vJzoT/TAvcXEIQxAEfV1hEb5jPm0Fs` (do not rely on GitHub's unsigned `/archive/*.tar.gz` downloads).
 
+Before building, [verify the baseline tag and current commit](SECURITY.md#verify-a-fresh-clone).
+
 A Node.js coding agent for interactive terminal sessions, one-shot prompts, JSON event streams, RPC subprocesses, and embedded SDK sessions.
 
 ## Install and build from source
@@ -38,9 +40,9 @@ node packages/coding-agent/dist/bundle/cli.js --offline --no-session
 - Inside the interactive TUI, use `/model` to pick a model, `/settings` to adjust themes and options, and `/login` to connect an account.
 - Use `-p "<prompt>"` for one-shot text output, `--mode json` for structured event streams, or `--mode rpc` for line-delimited JSON subprocess control (see [packages/coding-agent/docs/rpc.md](packages/coding-agent/docs/rpc.md)).
 - This fork removes the desktop/web UIs, hosted gateway, hosted session viewer, and automatic binary downloads for `rg`/`fd` (install `rg` and `fd` via your system package manager if you want built-in search tools).
-- Supported subscriptions (ChatGPT/Codex, Kimi Code, Meta Muse, xAI, plus user-configured GitHub Copilot and Google AI Ultra) are documented in [packages/coding-agent/docs/subscriptions.md](packages/coding-agent/docs/subscriptions.md).
+- Subscription integrations (Claude Code, ChatGPT/Codex, Kimi Code, Meta Muse, xAI, plus user-configured GitHub Copilot and Google AI Ultra) are documented in [packages/coding-agent/docs/subscriptions.md](packages/coding-agent/docs/subscriptions.md).
 - GitHub Copilot `/login github-copilot` does not embed upstream or editor OAuth client IDs and requires your own GitHub OAuth app client ID via `PIGNULL_GITHUB_COPILOT_CLIENT_ID`; see [packages/coding-agent/docs/subscriptions.md#github-copilot](packages/coding-agent/docs/subscriptions.md#github-copilot).
-- To use Claude Code with an isolated profile, sign in with `node packages/coding-agent/dist/bundle/cli.js auth login claude-code` (or `pignull auth login claude-code` if linked; on macOS this automatically provisions and unlocks an isolated file keychain `isolated.keychain-db` inside the synthetic `$PIGNULL_HOME/providers/claude` profile) and start with `PIGNULL_CLAUDE_CODE=1 node packages/coding-agent/dist/bundle/cli.js --provider claude-code --model sonnet`. The direct [Anthropic API provider](packages/ai/src/providers/anthropic.ts) uses separate API billing.
+- To use Claude Code with an isolated profile, sign in with `node packages/coding-agent/dist/bundle/cli.js auth login claude-code` (or `pignull auth login claude-code` if linked; on macOS this automatically provisions and unlocks an isolated file keychain `isolated.keychain-db` inside the synthetic `$PIGNULL_HOME/providers/claude` profile) and start with `node packages/coding-agent/dist/bundle/cli.js --provider claude-code --model sonnet`. The direct [Anthropic API provider](packages/ai/src/providers/anthropic.ts) uses separate API billing.
 - Google AI Ultra requires your own approved Google Desktop OAuth client passed via `PIGNULL_GOOGLE_AI_ULTRA_CLIENT_ID` and `PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET`; see [packages/coding-agent/docs/subscriptions.md#google-ai-ultra-plan](packages/coding-agent/docs/subscriptions.md#google-ai-ultra-plan).
 
 ## Profiles, network controls, and privacy

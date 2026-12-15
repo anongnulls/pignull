@@ -513,6 +513,7 @@ export class ModelRuntime implements Models {
 	}
 
 	isUsingSubscription(providerId: string): boolean {
+		if (providerId === "claude-code") return this.hasConfiguredAuth(providerId);
 		return this.isUsingOAuth(providerId) && this.models.getProvider(providerId)?.auth.oauth?.isSubscription === true;
 	}
 

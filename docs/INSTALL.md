@@ -44,7 +44,7 @@ What each recipe runs:
 
 ### Optional CLI symlink
 
-By default, `just install` writes nothing outside the checkout. To expose `pignull` on your `PATH`, pass an unused target directory:
+By default, the build outputs stay in the checkout. Package managers and compilers can use external caches and temporary directories. To expose `pignull` on your `PATH`, pass an unused target directory:
 
 ```sh
 PIGNULL_BIN_DIR="$HOME/.local/bin" just install

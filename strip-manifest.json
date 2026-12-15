@@ -81,6 +81,7 @@
     "packages/coding-agent/src/modes/interactive/components/easter-egg-3d.ts",
     "packages/coding-agent/src/modes/interactive/components/easter-egg-3d.lazy.ts",
     "packages/coding-agent/src/modes/interactive/components/easter-egg-radius.ts",
+    "packages/coding-agent/src/modes/interactive/components/radius-login-selector.ts",
     "packages/ai/src/auth/oauth/anthropic.ts",
     "packages/ai/test/anthropic-oauth.test.ts",
     "packages/coding-agent/docs/how-pi-works.md",

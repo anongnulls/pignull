@@ -309,6 +309,7 @@ const AMBIENT_SECRET_PREFIXES = ["AWS_", "AZURE_", "VERTEX_", "BEDROCK_", "CLOUD
 function isAmbientSecretEnvKey(key: string): boolean {
 	const upper = key.toUpperCase();
 	if (AMBIENT_SECRET_EXACT_KEYS.has(upper)) return true;
+	if (/(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?|PRIVATE_KEY)$/.test(upper)) return true;
 	return AMBIENT_SECRET_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }
 

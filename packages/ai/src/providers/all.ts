@@ -95,7 +95,7 @@ export function getBuiltinClassifierModel<
 }
 
 export function getBuiltinProviders(): BuiltinProvider[] {
-	return Object.keys(MODELS) as BuiltinProvider[];
+	return (Object.keys(MODELS) as BuiltinProvider[]).filter((id) => id !== "radius");
 }
 
 /** Generation timestamp shared by all built-in provider catalogs. */
@@ -147,7 +147,7 @@ export function builtinProviders(): Provider[] {
 		azureProvider(),
 		basetenProvider(),
 		cerebrasProvider(),
-		...(typeof process !== "undefined" && process.env.PIGNULL_CLAUDE_CODE === "1" ? [claudeCodeProvider()] : []),
+		...(typeof process !== "undefined" && process.versions?.node ? [claudeCodeProvider()] : []),
 		cloudflareAIGatewayProvider(),
 		cloudflareWorkersAIProvider(),
 		deepseekProvider(),
@@ -174,7 +174,6 @@ export function builtinProviders(): Provider[] {
 		qwenTokenPlanCnProvider(),
 		qwenTokenPlanIndividualProvider(),
 		qwenTokenPlanIndividualCnProvider(),
-		radiusProvider(),
 		togetherProvider(),
 		typesafeProvider(),
 		vercelAIGatewayProvider(),

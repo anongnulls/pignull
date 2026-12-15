@@ -233,7 +233,7 @@ parentPort.postMessage({
 
 		// Block NODE_OPTIONS containing preload, loader, eval, print, or data: directives
 		for (const nodeOptions of [
-			'--import=data:text/javascript,process.exit(99)',
+			"--import=data:text/javascript,process.exit(99)",
 			`--import data:text/javascript,void(0)`,
 			`-r ${preloadCjs}`,
 			`--require=${preloadCjs}`,
@@ -395,6 +395,9 @@ parentPort.postMessage({
 		}
 
 		const spotCheckKeys = [
+			"PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET",
+			"PROJECT_API_KEY",
+			"REGISTRY_TOKEN",
 			"CLOUDFLARE_API_KEY",
 			"META_API_KEY",
 			"ZAI_CODING_CN_API_KEY",

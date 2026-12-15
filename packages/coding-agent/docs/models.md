@@ -7,7 +7,7 @@ Check the connection options below, then choose a model with `/model`. For a com
 | What you have | Recommended setup |
 |---|---|
 | A [subscription](subscriptions.md) | Follow the plan-specific sign-in steps. [Claude Code](subscriptions.md#claude-pro-or-max) requires a separately signed-in client |
-| A provider API key | Store it through `/login` or set its environment variable |
+| A provider API key | Store it through `/login` or set its environment variable and `PIGNULL_ALLOW_AMBIENT_AUTH=1` |
 | A local GGUF model | Connect to the [llama.cpp router](llama-cpp.md) |
 | An OpenAI-, Anthropic-, or Google-compatible endpoint | Add it to `models.json` |
 | A provider with a custom protocol or authentication flow | Build or install a provider extension |
@@ -18,7 +18,7 @@ Run `pignull --list-models` to see available chat models, or `pignull --list-mod
 
 For a provider with built-in sign-in, run `/login` and select the provider. The CLI stores those credentials in [`auth.json`](configuration.md#agent-directory). Run `/logout` to remove stored credentials for a provider.
 
-You can instead provide an API key through the provider's environment variable. This is useful in CI and other environments where pignull should not write credentials. [Providers](providers.md) lists the variables and provider-specific setup.
+Ambient API keys and cloud credentials are ignored by default. To use a provider's environment variable, set `PIGNULL_ALLOW_AMBIENT_AUTH=1` before launch. This opt-in also exposes host credentials to shell tools. This is useful in CI and other environments where pignull should not write credentials. [Providers](providers.md) lists the variables and provider-specific setup.
 
 When several credential sources are configured, pignull uses a runtime `--api-key` first, then a stored `auth.json` credential, an `apiKey` from `models.json`, and finally the provider's environment variables or ambient cloud credentials. Provider extensions can define their own authentication behavior.
 

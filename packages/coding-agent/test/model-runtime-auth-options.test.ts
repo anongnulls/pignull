@@ -157,6 +157,7 @@ describe("ModelRuntime auth options", () => {
 		expect(await runtime.checkAuth("anthropic")).toBeUndefined();
 		expect(runtime.getProvider("claude-code")?.auth.apiKey?.login).toBeUndefined();
 		expect(runtime.getModel("claude-code", "sonnet")?.api).toBe("claude-code");
+		expect(runtime.isUsingSubscription("claude-code")).toBe(true);
 		expect((await runtime.getAuth("claude-code"))?.auth).toEqual({});
 		expect((await runtime.getAvailable("claude-code")).map((model) => model.id)).toEqual(["sonnet", "opus", "haiku"]);
 	});

@@ -1,6 +1,7 @@
 import { lazyApi } from "../api/lazy.ts";
 import { createProvider, type Provider } from "../models.ts";
 import type { Model } from "../types.ts";
+import { isAmbientAuthAllowedInContext, isTruthyEnvFlag } from "../utils/ambient-auth.ts";
 
 export const CLAUDE_CODE_MODELS = ["sonnet", "opus", "haiku"] as const;
 
@@ -14,7 +15,17 @@ export function claudeCodeProvider(): Provider<"claude-code"> {
 				name: "Isolated Claude Code sign-in",
 				async resolve({ ctx, credential, signal }) {
 					signal.throwIfAborted();
-					if (credential || (await ctx.env("PIGNULL_CLAUDE_CODE")) !== "1") return undefined;
+					if (credential) return undefined;
+					const flag = await ctx.env("PIGNULL_CLAUDE_CODE");
+					if (flag !== undefined && !isTruthyEnvFlag(flag)) return undefined;
+					if ((await isAmbientAuthAllowedInContext(ctx)) && (await ctx.env("CLAUDE_CODE_OAUTH_TOKEN"))) {
+						return { auth: {}, source: "CLAUDE_CODE_OAUTH_TOKEN" };
+					}
+					// Older isolated profiles can still advertise aliases explicitly. Never
+					// infer a signed-in client merely from its executable being on PATH.
+					if (!flag && !(await (await import("../api/claude-code.ts")).hasClaudeLoginMarker(ctx))) {
+						return undefined;
+					}
 					return {
 						auth: {},
 						source: "Claude Code CLI (isolated profile; sign in with pignull auth login claude-code)",

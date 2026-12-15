@@ -60,7 +60,7 @@ RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protoc
 pignull --model anthropic/claude-sonnet-4-6:high
 ```
 
-See [Choose a Model](models.md) for model selection and [Providers](providers.md) for credentials. For the [Claude subscription route](subscriptions.md#claude-pro-or-max), use a signed-in native client and `PIGNULL_CLAUDE_CODE=1 pignull --provider claude-code --model sonnet`. The example above uses the separate Anthropic API.
+See [Choose a Model](models.md) for model selection and [Providers](providers.md) for credentials. For the [Claude subscription route](subscriptions.md#claude-pro-or-max), use a signed-in native client and `pignull --provider claude-code --model sonnet`. The example above uses the separate Anthropic API.
 
 - `--provider <name>`<br>
   Restricts `--model` lookup to one provider. It requires `--model`.

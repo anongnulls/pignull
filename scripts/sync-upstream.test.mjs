@@ -113,6 +113,7 @@ function fixture(t, { conflict = false, rename = false } = {}) {
 	write(remote, "new.js", "fetch('sample-action'); const client_id = 'abc'; // ported from other");
 	write(remote, "vendor/dep/lib.js", "// GPL-3.0-only");
 	write(remote, "assets/sample.woff2", "font-bytes");
+	write(remote, "nested/.gitmodules", "[submodule \"nested\"]\n");
 	write(remote, ".gitmodules", "[submodule \"x\"]\n");
 	write(remote, "notes<1>.txt", "notes");
 	if (rename) {
@@ -133,21 +134,27 @@ function fixture(t, { conflict = false, rename = false } = {}) {
 		head,
 		baseline,
 		target,
+		upstreamStyle: git(remote, "rev-parse", target + ":style.css"),
 	};
 }
 
-test("ephemeral ORT cherry-pick syncs scrubbed upstream changes, emits §9 tags, and prunes raw objects", (t) => {
+test("ephemeral ORT sync labels changes and keeps raw objects out of the fork", (t) => {
 	const f = fixture(t);
+	const recoverable = f.git("hash-object", "-w", "--", "AGENTS.md");
+	const recoverableCommit = f.git("commit-tree", "HEAD^{tree}", "-m", "unreferenced local draft");
 	const r = f.run("v2.0.0");
+	assert.equal(f.gitStatus("cat-file", "-e", recoverable), 0);
+	assert.equal(f.gitStatus("cat-file", "-e", recoverableCommit), 0);
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(f.git("rev-parse", "HEAD"), f.head);
 	assert.equal(f.git("config", "--get", "remote.upstream.tagOpt"), "--no-tags");
 	// No MERGE_HEAD or CHERRY_PICK_HEAD (single-parent linear history preserved).
 	assert.notEqual(f.gitStatus("rev-parse", "--verify", "MERGE_HEAD"), 0);
 	assert.notEqual(f.gitStatus("rev-parse", "--verify", "CHERRY_PICK_HEAD"), 0);
-	// Raw upstream baseline and target commits are completely pruned from .git/objects.
+	// Raw commits and protected upstream blobs stay in the temporary repository.
 	assert.notEqual(f.gitStatus("cat-file", "-e", f.baseline), 0);
 	assert.notEqual(f.gitStatus("cat-file", "-e", f.target), 0);
+	assert.notEqual(f.gitStatus("cat-file", "-e", f.upstreamStyle), 0);
 	// Zero upstream tags imported.
 	assert.equal(f.git("tag", "-l"), "");
 	assert.equal(f.git("ls-files", "-u"), "");
@@ -155,6 +162,10 @@ test("ephemeral ORT cherry-pick syncs scrubbed upstream changes, emits §9 tags,
 	assert.equal(f.exists("obsolete/doom.wasm"), false);
 	assert.equal(f.exists(".vscode/extensions.json"), false);
 	assert.equal(f.exists("nested/AGENTS.md"), false);
+	assert.equal(f.exists(".gitmodules"), false);
+	assert.equal(f.exists("nested/.gitmodules"), false);
+	assert.equal(f.git("show", ":new.js"), f.read("new.js"));
+	assert.equal(f.gitStatus("write-tree"), 0);
 
 	const output = f.read(report);
 	assert.match(output, /style\.css.*theme/);
@@ -181,13 +192,14 @@ test("ORT rename detection preserves fork edits across upstream file renames", (
 	assert.notEqual(f.gitStatus("cat-file", "-e", f.target), 0);
 });
 
-test("manual conflicts fail cleanly with SYNC_AUDIT_DIFF.md while keeping protected stubs and pruning raw commits", (t) => {
+test("manual conflicts preserve staged blobs and protected stubs without importing raw commits", (t) => {
 	const f = fixture(t, { conflict: true });
 	const r = f.run("--sha", f.target);
 	assert.equal(r.status, 1);
 	assert.notEqual(f.gitStatus("rev-parse", "--verify", "MERGE_HEAD"), 0);
 	assert.notEqual(f.gitStatus("cat-file", "-e", f.target), 0);
 	assert.equal(f.git("diff", "--name-only", "--diff-filter=U"), "shared.txt");
+	assert.equal(f.git("show", ":3:shared.txt"), "remote-conflict");
 	assert.equal(f.read(ci), "local");
 	assert.match(f.read(report), /Unresolved paths[\s\S]*shared\.txt/);
 });
@@ -202,10 +214,12 @@ test("invalid inputs, missing tags and baseline-equal commits stop without chang
 		["v1.0.2"],
 		["--sha", f.baseline],
 	]) {
-		assert.notEqual(f.run(...args).status, 0);
+		const result = f.run(...args);
+		assert.notEqual(result.status, 0);
+		assert.doesNotMatch(result.stderr, /fatal:|refs\/tags|sync-ort-/);
 		assert.equal(f.git("status", "--porcelain"), "");
 		assert.equal(f.git("rev-parse", "HEAD"), f.head);
 	}
-	// Even when sync aborts after fetching (e.g. --sha baseline), finally must prune raw upstream objects.
+	// Even when sync aborts after fetching, upstream objects stay outside the fork.
 	assert.notEqual(f.gitStatus("cat-file", "-e", f.baseline), 0);
 });

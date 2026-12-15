@@ -1870,7 +1870,7 @@ Use this when one process needs different provider settings per request. Unspeci
 
 ## OAuth Providers
 
-For a [Claude subscription](../coding-agent/docs/subscriptions.md#claude-pro-or-max), the coding agent delegates to the separately signed-in Claude Code client with `PIGNULL_CLAUDE_CODE=1`. The `anthropic` provider handles direct API access.
+For a [Claude subscription](../coding-agent/docs/subscriptions.md#claude-pro-or-max), the coding agent delegates to the separately signed-in Claude Code client after `pignull auth login claude-code`. The `anthropic` provider handles direct API access.
 
 The SDK provides OAuth flows for OpenAI, OpenAI Codex, GitHub Copilot, Kimi Code, Meta, xAI, OpenRouter and [Google AI Ultra](#google-ai-ultra). Check that your account permits the selected model and flow.
 

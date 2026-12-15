@@ -227,7 +227,7 @@ function isBannedIpLiteral(host: string): boolean {
 	) {
 		return true;
 	}
-	// IPv6 link-local fe80::/10 metadata/local-probe guard? Keep link-local IMDS + embedded IPv4 checks:
+	if ((v6[0]! & 0xffc0) === 0xfe80) return true;
 	const embedded = extractEmbeddedIpv4FromIpv6(v6);
 	if (embedded && isBannedIpv4(embedded)) return true;
 	return false;
@@ -349,22 +349,25 @@ export function assertHostAllowed(layer: string, rawHost: string | undefined): v
 	}
 }
 
-export function assertUrlAllowed(layer: string, input: unknown): void {
-	let raw = "";
-	if (typeof input === "string") {
-		raw = input;
-	} else if (input instanceof URL) {
-		raw = input.toString();
-	} else if (input && typeof input === "object" && "url" in input && typeof (input as { url: unknown }).url === "string") {
-		raw = (input as { url: string }).url;
-	}
-	if (!raw) return;
+const RequestCtor = globalThis.Request;
+const requestUrl = Object.getOwnPropertyDescriptor(RequestCtor?.prototype ?? {}, "url")?.get;
+
+/** Check the same value the transport receives, retaining Request bodies and options. */
+function checkedEndpoint(layer: string, input: unknown): string | Request {
 	try {
+		const request = requestUrl && input instanceof RequestCtor;
+		const raw = request ? requestUrl.call(input) : String(input);
 		const parsed = new URL(raw);
 		assertHostAllowed(layer, parsed.hostname);
+		return request ? input : raw;
 	} catch (err) {
 		if (err instanceof PignullEgressBlockedError) throw err;
+		throw new PignullEgressBlockedError(layer, "<url>", "invalid request target");
 	}
+}
+
+export function assertUrlAllowed(layer: string, input: unknown): void {
+	checkedEndpoint(layer, input);
 }
 
 function extractHostFromHttpArg(arg: unknown): string | undefined {
@@ -441,16 +444,18 @@ function wrapCustomLookup(layer: string, lookupFn: LookupFn): LookupFn {
 }
 
 function wrapFetch(fn: typeof globalThis.fetch): typeof globalThis.fetch {
-	return function pignullGuardedFetch(input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Promise<Response> {
-		assertUrlAllowed("fetch", input);
-		return fn.call(globalThis, input, init);
+	return function pignullGuardedFetch(
+		input: Parameters<typeof globalThis.fetch>[0],
+		init?: RequestInit,
+	): Promise<Response> {
+		return fn.call(globalThis, checkedEndpoint("fetch", input), init);
 	};
 }
 
 function wrapWebSocket(wsCtor: typeof globalThis.WebSocket): typeof globalThis.WebSocket {
 	return new Proxy(wsCtor, {
 		construct(target, argArray, newTarget) {
-			assertUrlAllowed("WebSocket", argArray[0]);
+			argArray[0] = checkedEndpoint("WebSocket", String(argArray[0]));
 			return Reflect.construct(target, argArray, newTarget);
 		},
 	});
@@ -627,16 +632,11 @@ function syncParentEnvKey(target: NodeJS.Dict<string>, key: string): void {
 	}
 }
 
-function enforceWorkerEnvPolicy(
-	rawEnv: workerThreads.WorkerOptions["env"],
-	allowUnguardedWorkers: boolean,
-): workerThreads.WorkerOptions["env"] {
+function enforceWorkerEnvPolicy(rawEnv: workerThreads.WorkerOptions["env"]): workerThreads.WorkerOptions["env"] {
 	if (rawEnv === workerThreads.SHARE_ENV) {
-		if (!allowUnguardedWorkers) {
-			for (const key of Object.keys(process.env)) {
-				if (key.toUpperCase() === "NODE_OPTIONS") {
-					assertWorkerNodeOptionsAllowed(process.env[key]);
-				}
+		for (const key of Object.keys(process.env)) {
+			if (key.toUpperCase() === "NODE_OPTIONS") {
+				assertWorkerNodeOptionsAllowed(process.env[key]);
 			}
 		}
 		return rawEnv;
@@ -645,12 +645,10 @@ function enforceWorkerEnvPolicy(
 		return rawEnv;
 	}
 	const patchedEnv: NodeJS.Dict<string> = rawEnv === undefined ? { ...process.env } : { ...rawEnv };
-	if (!allowUnguardedWorkers) {
-		for (const key of Object.keys(patchedEnv)) {
-			if (key.toUpperCase() === "NODE_OPTIONS") {
-				assertWorkerNodeOptionsAllowed(patchedEnv[key]);
-				delete patchedEnv[key];
-			}
+	for (const key of Object.keys(patchedEnv)) {
+		if (key.toUpperCase() === "NODE_OPTIONS") {
+			assertWorkerNodeOptionsAllowed(patchedEnv[key]);
+			delete patchedEnv[key];
 		}
 	}
 	for (const key of WORKER_POLICY_ENV_KEYS) {
@@ -752,11 +750,13 @@ export function installEgressFirewall(): void {
 			...args: unknown[]
 		) {
 			assertHostAllowed(`${label}.request`, extractHostFromHttpArg(args[0]));
+			assertHostAllowed(`${label}.request`, extractHostFromHttpArg(args[1]));
 			return (origReq as (...a: unknown[]) => unknown)(...args);
 		};
 		const origGet = mod.get.bind(mod);
 		(mod as unknown as { get: (...args: unknown[]) => unknown }).get = function guardedGet(...args: unknown[]) {
 			assertHostAllowed(`${label}.get`, extractHostFromHttpArg(args[0]));
+			assertHostAllowed(`${label}.get`, extractHostFromHttpArg(args[1]));
 			return (origGet as (...a: unknown[]) => unknown)(...args);
 		};
 	}
@@ -766,16 +766,13 @@ export function installEgressFirewall(): void {
 	(http2 as unknown as { connect: (...args: unknown[]) => unknown }).connect = function guardedH2Connect(
 		...args: unknown[]
 	) {
-		assertUrlAllowed("http2.connect", args[0]);
+		args[0] = checkedEndpoint("http2.connect", String(args[0]));
 		return (origH2Connect as (...a: unknown[]) => unknown)(...args);
 	};
 
 	// 4. Guard net.Socket.prototype.connect (including string port & custom/default opts.lookup!)
 	const origNetConnect = net.Socket.prototype.connect;
-	net.Socket.prototype.connect = function guardedNetConnect(
-		this: net.Socket,
-		...args: unknown[]
-	): net.Socket {
+	net.Socket.prototype.connect = function guardedNetConnect(this: net.Socket, ...args: unknown[]): net.Socket {
 		const first = args[0];
 		let host: string | undefined;
 		if (Array.isArray(first) && first[0] && typeof first[0] === "object") {
@@ -837,11 +834,10 @@ export function installEgressFirewall(): void {
 	// 6. Guard dgram.Socket.prototype.send, connect, dgram.createSocket, and dgram.Socket constructor
 	const origDgramSend = dgram.Socket.prototype.send;
 	dgram.Socket.prototype.send = function guardedDgramSend(this: dgram.Socket, ...args: unknown[]): void {
-		for (const a of args) {
-			if (typeof a === "string" && !a.includes(" ") && (a.includes(".") || a.includes(":"))) {
-				assertHostAllowed("dgram.send", a);
-			}
-		}
+		// send(payload, port, address) or send(payload, offset, length, port, address).
+		// A string payload is never a host, even if it looks like one.
+		const address = typeof args[2] === "string" ? args[2] : args[4];
+		if (typeof address === "string") assertHostAllowed("dgram.send", address);
 		(origDgramSend as (...a: unknown[]) => void).apply(this, args);
 	};
 
@@ -932,7 +928,6 @@ export function installEgressFirewall(): void {
 			const rawEnv = clonedOpts.env;
 			const rawExecArgv = clonedOpts.execArgv;
 			const isEval = Boolean(rawEval);
-			const allowUnguardedWorkers = process.env.PIGNULL_ALLOW_UNGUARDED_WORKERS === "1";
 
 			if (isEval && process.env.PIGNULL_ALLOW_EVAL_WORKERS !== "1") {
 				throw new PignullEgressBlockedError(
@@ -947,10 +942,13 @@ export function installEgressFirewall(): void {
 				if (!fs.existsSync(preload)) {
 					throw new PignullEgressBlockedError("worker_threads.Worker", "<codemode>", "worker preload missing");
 				}
-				const codemodeEnv = enforceWorkerEnvPolicy(undefined, allowUnguardedWorkers);
+				const codemodeEnv = enforceWorkerEnvPolicy(undefined);
 				return Reflect.construct(
 					target,
-					[codemode, { workerData: clonedOpts.workerData, env: codemodeEnv, execArgv: [`--import=${preload.href}`] }],
+					[
+						codemode,
+						{ workerData: clonedOpts.workerData, env: codemodeEnv, execArgv: [`--import=${preload.href}`] },
+					],
 					newTarget,
 				);
 			}
@@ -961,33 +959,21 @@ export function installEgressFirewall(): void {
 					"data: URL workers are blocked by pignull egress firewall",
 				);
 			}
-			const enforcedEnv = enforceWorkerEnvPolicy(rawEnv, allowUnguardedWorkers);
+			const enforcedEnv = enforceWorkerEnvPolicy(rawEnv);
 			const preloadUrl = resolveFirewallPreloadUrl();
 			if (!preloadUrl) {
-				if (!allowUnguardedWorkers) {
-					throw new PignullEgressBlockedError(
-						"worker_threads.Worker",
-						"<worker>",
-						"cannot inject egress firewall preload into worker thread",
-					);
-				}
-				const unguardedOpts: workerThreads.WorkerOptions = { ...clonedOpts, env: enforcedEnv };
-				if (hasOwnEval) {
-					unguardedOpts.eval = isEval;
-				}
-				if (rawExecArgv !== undefined) {
-					unguardedOpts.execArgv = Array.isArray(rawExecArgv) ? Array.from(rawExecArgv) : rawExecArgv;
-				}
-				return Reflect.construct(target, [filename, unguardedOpts], newTarget);
+				throw new PignullEgressBlockedError(
+					"worker_threads.Worker",
+					"<worker>",
+					"cannot inject egress firewall preload into worker thread",
+				);
 			}
 			const existingExecArgv = Array.isArray(rawExecArgv)
 				? Array.from(rawExecArgv)
 				: rawExecArgv === undefined
-					? allowUnguardedWorkers
-						? [...process.execArgv]
-						: stripBlockedInheritedExecArgv(process.execArgv, preloadUrl)
+					? stripBlockedInheritedExecArgv(process.execArgv, preloadUrl)
 					: rawExecArgv;
-			if (!allowUnguardedWorkers && Array.isArray(rawExecArgv) && Array.isArray(existingExecArgv)) {
+			if (Array.isArray(rawExecArgv) && Array.isArray(existingExecArgv)) {
 				const blockedFlag = findBlockedWorkerFlag(existingExecArgv, preloadUrl);
 				if (blockedFlag) {
 					throw new PignullEgressBlockedError(

@@ -6062,10 +6062,16 @@ export class InteractiveMode {
 			const authStatus = this.session.modelRuntime.getProviderAuthStatus(provider.id);
 			let status: AuthSelectorStatus | undefined;
 			if (authStatus.configured) {
-				const type = this.session.modelRuntime.isUsingOAuth(provider.id) ? "oauth" : "api_key";
+				const type = provider.id === "claude-code" || this.session.modelRuntime.isUsingOAuth(provider.id) ? "oauth" : "api_key";
 				status = { kind: "configured", type, source: authStatus.label ?? authStatus.source };
 			} else if (authStatus.source === "stored") {
 				status = { kind: "unresolved" };
+			}
+			if (provider.id === "claude-code") {
+				if (!authType || authType === "oauth") {
+					options.push({ id: provider.id, name: provider.name, authType: "oauth", subscription: true, status });
+				}
+				continue;
 			}
 			const subscription = provider.auth.oauth?.isSubscription === true;
 			if ((!authType || authType === "oauth") && provider.auth.oauth) {
@@ -6088,14 +6094,6 @@ export class InteractiveMode {
 					subscription,
 				});
 			}
-		}
-		if ((!authType || authType === "api_key") && !options.some((entry) => entry.id === "claude-code")) {
-			options.push({
-				id: "claude-code",
-				name: "Claude Code (native CLI)",
-				authType: "api_key",
-				subscription: false,
-			});
 		}
 		// The sort is stable, so a provider's account option stays above its API key option.
 		return options.sort(compareProviders);
@@ -6141,7 +6139,9 @@ export class InteractiveMode {
 
 	/** `onBack` reopens the selector the login was started from when the user cancels it. */
 	private async startProviderLogin(providerOption: AuthSelectorProvider, onBack?: () => void): Promise<void> {
-		if (providerOption.authType === "oauth") {
+		if (providerOption.id === "claude-code") {
+			this.showAmbientAuthDialog(providerOption, onBack);
+		} else if (providerOption.authType === "oauth") {
 			await this.showLoginDialog(providerOption.id, providerOption.name, onBack);
 		} else if (providerOption.method?.login) {
 			await this.showApiKeyLoginDialog(providerOption.id, providerOption.name, onBack);
@@ -6441,16 +6441,12 @@ export class InteractiveMode {
 		);
 		if (providerOption.id === "claude-code") {
 			dialog.showInfo(
-				`Sign in to the isolated Claude Code profile from your shell:\n  ${APP_NAME} auth login claude-code\nThen start with PIGNULL_CLAUDE_CODE=1 ${APP_NAME} --provider claude-code --model sonnet`,
+				`Sign in to the isolated Claude Code profile from your shell:\n  ${APP_NAME} auth login claude-code\nThen start with ${APP_NAME} --provider claude-code --model sonnet`,
 				[],
 				true,
 			);
 		} else {
-			dialog.showInfo(
-				`${providerOption.method?.name ?? "Authentication"} is configured externally.`,
-				[],
-				true,
-			);
+			dialog.showInfo(`${providerOption.method?.name ?? "Authentication"} is configured externally.`, [], true);
 		}
 
 		this.editorContainer.clear();

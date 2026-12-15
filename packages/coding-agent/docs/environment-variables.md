@@ -94,7 +94,7 @@ When disabled, pignull removes inherited values for these variables so nested pi
 | `PIGNULL_ALLOW_MODEL_NETWORK` | Set to `1` to permit explicitly requested network catalog refreshes. Ordinary model requests do not need this switch |
 | `PIGNULL_ALLOW_MCP_NETWORK` | Set to `1` for configured remote HTTP [MCP servers](mcp.md) during tasks. Explicit connection checks, sign-in and stdio programs can contact services separately |
 | `PIGNULL_ALLOW_AMBIENT_AUTH` | Use `1`, `true`, `yes` or `on` to allow ambient host provider API-key/OAuth variables, AWS/Google Cloud default credential chains (`~/.aws`, `~/.config/gcloud`), and host Hugging Face token files (`~/.cache/huggingface/token`). Disabled by default |
-| `PIGNULL_CLAUDE_CODE` | Set to `1` for the [Claude Code provider](subscriptions.md#claude-pro-or-max). Requires a signed-in `claude` client on `PATH`. Strict egress mode blocks this external client |
+| `PIGNULL_CLAUDE_CODE` | The [Claude Code provider](subscriptions.md#claude-pro-or-max) becomes available after isolated login. Set to `1` for older profiles or `0` to disable it. Requires a signed-in `claude` client on `PATH`. Strict egress mode blocks this external client |
 | `PIGNULL_GOOGLE_AI_ULTRA_CLIENT_ID`, `PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET` | Approved Google Desktop app OAuth credentials for [Google AI Ultra sign-in and renewal](subscriptions.md#google-ai-ultra-plan) |
 | `PIGNULL_GITHUB_COPILOT_CLIENT_ID` | User-configured GitHub OAuth app client ID required for GitHub Copilot device-code login (fails closed when unset) |
 | `PIGNULL_GITLAB_DUO_OAUTH_CLIENT_ID` | User-configured GitLab OAuth application ID required by the `custom-provider-gitlab-duo` example extension (fallback: `GITLAB_DUO_OAUTH_CLIENT_ID`) |

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -59,6 +59,21 @@ describe("isolation helpers", () => {
 		expect(traversal).not.toContain("/");
 		expect(traversal).toMatch(/^evil-name-[a-f0-9]{8}$/);
 	});
+
+	it.skipIf(process.platform === "win32").each(["mcp", "providers"])(
+		"rejects redirected %s profiles before creating or changing any target",
+		(group) => {
+			const root = mkdtempSync(join(tmpdir(), "pignull-iso-link-"));
+			tempDirs.push(root);
+			const target = join(root, "unrelated");
+			mkdirSync(target);
+			symlinkSync(target, join(root, group));
+			const resolve = group === "mcp" ? resolveMcpHome : resolveProviderHome;
+			const paths = resolve("example", { PIGNULL_HOME: root });
+			expect(() => buildBareIsolatedEnv({ paths })).toThrow(/symlink/);
+			expect(existsSync(join(target, "example"))).toBe(false);
+		},
+	);
 
 	it("builds a strictly bare allowlisted environment with 0700 directories", () => {
 		const root = mkdtempSync(join(tmpdir(), "pignull-iso-env-"));

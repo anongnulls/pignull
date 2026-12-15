@@ -976,7 +976,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 
 	if (parsed.listModels !== undefined) {
-		writeDiagnosticsToStderr(startupDiagnostics);
+		// listModels already explains how to connect an account on a fresh profile.
+		writeDiagnosticsToStderr(startupDiagnostics.filter((d) => d.message !== formatNoModelsAvailableMessage()));
 		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
 		await listModels(modelRuntime, searchPattern, AbortSignal.timeout(15_000));
 		process.exit(0);
@@ -1032,7 +1033,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		announcePackageInstalls = false;
 		const interactiveMode = new InteractiveMode(runtime, {
 			migratedProviders,
-			startupDiagnostics,
+			// The empty session footer already directs users to /login.
+			startupDiagnostics: startupDiagnostics.filter((d) => d.message !== formatNoModelsAvailableMessage()),
 			// A fallback to another model is already in startupDiagnostics.
 			modelFallbackMessage: session.model ? undefined : modelFallbackMessage,
 			autoTrustOnReloadCwd,

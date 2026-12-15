@@ -1,3 +1,5 @@
+import type { AuthContext } from "../auth/types.ts";
+import { isAmbientAuthAllowed, isTruthyEnvFlag } from "../utils/ambient-auth.ts";
 import type * as IsolationModuleType from "../isolation.ts";
 import { CLAUDE_CODE_MODELS } from "../providers/claude-code.ts";
 import type { AssistantMessage, SimpleStreamOptions, StreamFunction, TranscriptContext } from "../types.ts";
@@ -13,7 +15,9 @@ async function loadIsolationModule(): Promise<typeof IsolationModuleType> {
 		return (await importNode(new URL(`../isolation${ext}`, import.meta.url).href)) as typeof IsolationModuleType;
 	} catch (primaryError) {
 		try {
-			return (await importNode(new URL("./claude-isolation.js", import.meta.url).href)) as typeof IsolationModuleType;
+			return (await importNode(
+				new URL("./claude-isolation.js", import.meta.url).href,
+			)) as typeof IsolationModuleType;
 		} catch {
 			throw primaryError;
 		}
@@ -66,6 +70,18 @@ function prepareTurn({ messages }: TranscriptContext, options?: SimpleStreamOpti
 	return { resume, tools, input: JSON.stringify({ type: "user", message: { role: "user", content } }) };
 }
 
+const LOGIN_MARKER = ".login-completed";
+
+/** A successful native login, never a credential or proof of current account access. */
+export async function hasClaudeLoginMarker(ctx: AuthContext): Promise<boolean> {
+	const { resolveProviderHome } = await loadIsolationModule();
+	const paths = resolveProviderHome("claude", {
+		PIGNULL_HOME: await ctx.env("PIGNULL_HOME"),
+		PIGNULL_CODING_AGENT_DIR: await ctx.env("PIGNULL_CODING_AGENT_DIR"),
+	});
+	return ctx.fileExists(`${paths.root}/${LOGIN_MARKER}`);
+}
+
 export const CLAUDE_CODE_LOGIN_COMMAND = "pignull auth login claude-code";
 
 export type ClaudeCodeAuthSubcommand = "login" | "logout" | "status";
@@ -99,6 +115,8 @@ export async function buildClaudeCodeEnvironment(
 		preserveMacosUser: true,
 		extraEnv: {
 			CLAUDE_CONFIG_DIR: paths.root,
+			// The native subscription route must never fall back to API billing.
+			CLAUDE_CODE_OAUTH_TOKEN: isAmbientAuthAllowed(hostEnv) ? hostEnv.CLAUDE_CODE_OAUTH_TOKEN : undefined,
 			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 			DISABLE_TELEMETRY: "1",
 			DO_NOT_TRACK: "1",
@@ -117,7 +135,17 @@ export async function runIsolatedClaudeAuth(
 	const hostEnv = options?.hostEnv ?? process.env;
 	const { ensureIsolatedMacOsKeychainSync, resolveProviderHome } = await loadIsolationModule();
 	const paths = resolveProviderHome("claude", hostEnv);
+	if (isTruthyEnvFlag(hostEnv.PIGNULL_STRICT_EGRESS) || isTruthyEnvFlag(hostEnv.PIGNULL_OFFLINE)) {
+		return {
+			status: 1,
+			errorMessage: "ERR_PIGNULL_EGRESS_BLOCKED: external authentication disabled.",
+			profileDir: paths.root,
+		};
+	}
 	const env = await buildClaudeCodeEnvironment(hostEnv);
+	// Sign-in and sign-out must address the profile, even when a task token is configured.
+	delete env.CLAUDE_CODE_OAUTH_TOKEN;
+	const fs = (await importNode("node:fs")) as typeof import("node:fs");
 	const keychainReady = ensureIsolatedMacOsKeychainSync(env.HOME, { forceUnlock: true, createHomeDir: true });
 	if (process.platform === "darwin" && !keychainReady) {
 		return {
@@ -176,6 +204,23 @@ export async function runIsolatedClaudeAuth(
 				return;
 			}
 			if (code === 0) {
+				const marker = `${paths.root}/${LOGIN_MARKER}`;
+				try {
+					if (subcommand === "login") {
+						if (!fs.lstatSync(marker, { throwIfNoEntry: false })?.isFile()) {
+							fs.writeFileSync(marker, "", { mode: 0o600, flag: "wx" });
+						}
+					} else if (subcommand === "logout") {
+						fs.rmSync(marker, { force: true });
+					}
+				} catch {
+					finish({
+						status: 1,
+						errorMessage: "Native auth succeeded but local sign-in state could not be updated.",
+						profileDir: paths.root,
+					});
+					return;
+				}
 				finish({ status: 0, profileDir: paths.root });
 				return;
 			}
@@ -277,12 +322,12 @@ export const stream: StreamFunction<"claude-code", SimpleStreamOptions> = (model
 		try {
 			options?.signal?.throwIfAborted();
 			if (
-				process.env.PIGNULL_CLAUDE_CODE !== "1" ||
+				(process.env.PIGNULL_CLAUDE_CODE !== undefined && !isTruthyEnvFlag(process.env.PIGNULL_CLAUDE_CODE)) ||
 				options?.apiKey ||
 				model.provider !== "claude-code" ||
 				!CLAUDE_CODE_MODELS.some((id) => id === model.id)
 			) {
-				failure = "Select a native Claude Code model with PIGNULL_CLAUDE_CODE=1 and no API key.";
+				failure = "Select an enabled native Claude Code model without an API key.";
 				throw new Error(failure);
 			}
 			if (/^(?:1|true|yes|on)$/i.test(process.env.PIGNULL_STRICT_EGRESS?.trim() ?? "")) {

@@ -469,7 +469,7 @@ ${chalk.bold("Examples:")}
 ${chalk.bold("Environment Variables:")}
   ANTHROPIC_AUTH_TOKEN             - Anthropic bearer auth token
   ANTHROPIC_API_KEY                - Anthropic Claude API key
-  PIGNULL_CLAUDE_CODE              - Set to 1 to enable --provider claude-code --model sonnet (signed-in native CLI)
+  PIGNULL_CLAUDE_CODE              - Set to 1 to list older isolated Claude Code profiles, 0 to disable
   ANT_LING_API_KEY                 - Ant Ling API key
   OPENAI_API_KEY                   - OpenAI GPT API key
   AZURE_OPENAI_API_KEY             - Azure OpenAI API key

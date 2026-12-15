@@ -72,6 +72,7 @@ jobs:
         run: |
           just install
           test -x "$PIGNULL_BIN_DIR/pignull"
+          PIGNULL_HOME="$(mktemp -d)" "$PIGNULL_BIN_DIR/pignull" --version
 
       - name: Build, audit and test in an OS sandbox
         env:

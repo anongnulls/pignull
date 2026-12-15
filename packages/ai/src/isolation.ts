@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { PROVIDER_AUTH_ENV_VARS } from "./env-api-keys.ts";
@@ -172,7 +172,11 @@ export function resolveMcpHome(
 
 /** Create isolated provider/MCP home directories with owner-only `0700` permissions. */
 export function ensureIsolatedHomeDirs(paths: IsolatedHomePaths): void {
+	const profile = dirname(dirname(paths.root));
+	const group = dirname(paths.root);
 	const dirs = [
+		profile,
+		group,
 		paths.root,
 		paths.home,
 		join(paths.root, "xdg"),
@@ -183,8 +187,11 @@ export function ensureIsolatedHomeDirs(paths: IsolatedHomePaths): void {
 		paths.tmp,
 	];
 	for (const dir of dirs) {
+		if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			throw new Error("Cannot use a symlink as an isolated profile directory.");
+		}
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		if (process.platform !== "win32") {
+		if (dir !== profile && dir !== group && process.platform !== "win32") {
 			try {
 				chmodSync(dir, 0o700);
 			} catch {

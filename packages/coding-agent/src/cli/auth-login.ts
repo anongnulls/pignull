@@ -163,7 +163,7 @@ async function runClaudeCodeAuthLogin(request: LoginRequest, options: AuthLoginO
 	}
 
 	terminal.write(`Signed in to Claude Code in isolated profile ${result.profileDir}.`);
-	terminal.write(`Start with: PIGNULL_CLAUDE_CODE=1 ${APP_NAME} --provider claude-code --model sonnet`);
+	terminal.write(`Start with: ${APP_NAME} --provider claude-code --model sonnet`);
 	return 0;
 }
 

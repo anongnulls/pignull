@@ -498,7 +498,7 @@ describe("pignull auth login", () => {
 		).toBe(0);
 		expect(runClaudeAuth).toHaveBeenCalledTimes(1);
 		expect(terminal.lines).toContain("Signed in to Claude Code in isolated profile /tmp/pignull-claude-profile.");
-		expect(terminal.lines).toContain("Start with: PIGNULL_CLAUDE_CODE=1 pignull --provider claude-code --model sonnet");
+		expect(terminal.lines).toContain("Start with: pignull --provider claude-code --model sonnet");
 	});
 
 	test("rejects --api-key, --no-browser, offline mode, and strict egress for claude-code login", async () => {

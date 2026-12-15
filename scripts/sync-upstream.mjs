@@ -25,7 +25,7 @@ function requireState(ok, message) {
 function git(args, input, allowed = [0], extraEnv = undefined) {
 	const env = extraEnv ? { ...process.env, ...extraEnv } : process.env;
 	const result = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", input, env, maxBuffer: 128 * 1024 * 1024 });
-	requireState(!result.error && allowed.includes(result.status), "Git operation failed (" + args[0] + "): " + (result.stderr || "").trim());
+	requireState(!result.error && allowed.includes(result.status), "Git operation failed (" + args[0] + ").");
 	return result.stdout;
 }
 
@@ -95,6 +95,7 @@ const protectedPaths = new Set(
 );
 
 function removeOnMerge(file) {
+	if (/(^|\/)\.gitmodules$/i.test(file)) return true;
 	if (/(^|\/)\.(agents|claude|cursor|cursorrules|codex|opencode|gemini|vscode|zed)(\/|$)/i.test(file)) return true;
 	if (file !== "AGENTS.md" && /(^|\/)(AGENTS|CLAUDE)\.md$/i.test(file)) return true;
 	if (/(^|\/)UPSTREAM_[A-Z0-9_]+\.md$/i.test(file)) return true;
@@ -127,9 +128,9 @@ function escaped(name) {
 	);
 }
 
-function summarize(revisions) {
+function summarize(revisions, env) {
 	const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-z", ...revisions];
-	const entries = records(git([...args, "--name-status", "--"]));
+	const entries = records(git([...args, "--name-status", "--"], undefined, [0], env));
 	const labels = new Map();
 	for (const [label, pattern] of Object.entries(patterns)) {
 		if (!pattern) continue;
@@ -144,7 +145,7 @@ function summarize(revisions) {
 				":(exclude)**/AGENTS.md",
 				":(exclude)**/CLAUDE.md",
 				":(exclude)**/SKILL.md",
-			]),
+			], undefined, [0], env),
 		);
 		for (const name of paths) {
 			if (!labels.has(name)) labels.set(name, []);
@@ -174,21 +175,41 @@ function summarize(revisions) {
 	return lines;
 }
 
-function buildScrubbedTree(commitSha, tmpIndex) {
-	const indexEnv = { GIT_INDEX_FILE: tmpIndex };
+function buildScrubbedTree(commitSha, tmpIndex, env) {
+	const indexEnv = { ...env, GIT_WORK_TREE: ROOT, GIT_INDEX_FILE: tmpIndex };
 	fs.rmSync(tmpIndex, { force: true });
 	git(["read-tree", commitSha], undefined, [0], indexEnv);
-	const allFiles = records(git(["ls-files", "-z"], undefined, [0], indexEnv));
-	const toDrop = allFiles.filter(removeOnMerge);
+	const entries = records(git(["ls-files", "--stage", "-z"], undefined, [0], indexEnv));
+	const toDrop = entries.flatMap((entry) => {
+		const file = entry.slice(entry.indexOf("\t") + 1);
+		return entry.startsWith("160000 ") || protectedPaths.has(file) || removeOnMerge(file) ? [file] : [];
+	});
 	if (toDrop.length > 0) {
 		git(["update-index", "--force-remove", "-z", "--stdin"], toDrop.join("\0") + "\0", [0], indexEnv);
 	}
 	return git(["write-tree"], undefined, [0], indexEnv).trim();
 }
 
-function resolveGitDir() {
-	const raw = git(["rev-parse", "--git-dir"]).trim();
-	return path.isAbsolute(raw) ? raw : path.resolve(ROOT, raw);
+// The local index may reference blobs that only exist in the disposable
+// repository. Import those blobs (including conflict stages), never commits,
+// upstream tags, or content dropped during scrubbing. No local GC is needed.
+function retainIndexBlobs(source, tmpDir) {
+	const entries = records(git(["ls-files", "--stage", "-z"], undefined, [0], source));
+	const ids = new Set(entries.filter((entry) => !entry.startsWith("160000 ")).map((entry) => entry.split(" ")[1]));
+	const report = git(["cat-file", "--batch-check=%(objectname)"], [...ids].join("\n") + "\n");
+	const missing = report.split("\n").filter((line) => line.endsWith(" missing")).map((line) => line.split(" ")[0]);
+	if (!missing.length) return;
+	// Stream binary data from disk. A fixed stdout buffer could truncate a large import.
+	const prefix = path.join(tmpDir, "staged");
+	const hash = git(["pack-objects", prefix], missing.join("\n") + "\n", [0], source).trim();
+	requireState(/^[a-f0-9]{40,64}$/.test(hash), "Could not collect staged file data.");
+	const fd = fs.openSync(prefix + "-" + hash + ".pack", "r");
+	try {
+		const saved = spawnSync("git", ["index-pack", "--stdin"], { cwd: ROOT, stdio: [fd, "pipe", "pipe"] });
+		requireState(saved.status === 0, "Could not preserve staged file data.");
+	} finally {
+		fs.closeSync(fd);
+	}
 }
 
 function sync(argv) {
@@ -222,8 +243,6 @@ function sync(argv) {
 		git(["remote", "get-url", "--push", "--all", "upstream"]).trim() === "no_push",
 		"Disable upstream push with the no_push URL.",
 	);
-	git(["var", "GIT_AUTHOR_IDENT"]);
-	git(["var", "GIT_COMMITTER_IDENT"]);
 	requireState(
 		!git(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], undefined, [0, 1]) &&
 			!git(["rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD"], undefined, [0, 1]),
@@ -241,41 +260,42 @@ function sync(argv) {
 		requireState(tracked.has(file) && !removeOnMerge(file), "Missing or conflicting protected path: " + escaped(file));
 	}
 
-	const gitDir = resolveGitDir();
+	requireState(gitStatus(["cat-file", "-e", baseline]) !== 0, "Unexpected raw upstream baseline in local history.");
+	const upstream = git(["remote", "get-url", "upstream"]).trim();
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pignull-sync-"));
 	const tmpIndex = path.join(tmpDir, "index");
-	let target = "";
-	let eOld = "";
-	let eNew = "";
-	let hadBaselineBefore = gitStatus(["cat-file", "-e", baseline]) === 0;
-	let fetchedUpstream = false;
-	let pruned = false;
-
+	const scratch = {
+		GIT_DIR: path.join(tmpDir, "source.git"),
+		GIT_AUTHOR_NAME: "Sync",
+		GIT_AUTHOR_EMAIL: "sync@example.invalid",
+		GIT_COMMITTER_NAME: "Sync",
+		GIT_COMMITTER_EMAIL: "sync@example.invalid",
+	};
+	const source = { GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(scratch.GIT_DIR, "objects") };
 	try {
-		// Fetch target and baseline ephemerally via FETCH_HEAD without writing any persistent refs or tags.
-		fetchedUpstream = true;
-		git(["fetch", "--no-tags", "--no-recurse-submodules", "upstream", sha ? ref.toLowerCase() : "refs/tags/" + ref]);
-		target = git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"]).trim();
+		git(["init", "--bare", "--quiet", scratch.GIT_DIR]);
+		const fetchCommit = (revision) => {
+			git(["fetch", "--no-tags", "--no-recurse-submodules", "--", upstream, revision], undefined, [0], scratch);
+			return git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], undefined, [0], scratch).trim();
+		};
+		const target = fetchCommit(sha ? ref.toLowerCase() : "refs/tags/" + ref);
 		requireState(!sha || target === ref.toLowerCase(), "Fetched revision mismatch.");
 		requireState(target !== baseline, "Requested revision matches current baselineCommit.");
+		requireState(fetchCommit(baseline) === baseline, "Fetched baseline revision mismatch.");
 
-		if (!hadBaselineBefore) {
-			git(["fetch", "--no-tags", "--no-recurse-submodules", "upstream", baseline]);
-			const fetchedBase = git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"]).trim();
-			requireState(fetchedBase === baseline, "Fetched baseline revision mismatch.");
-		}
-
-		const incoming = summarize([baseline, target]);
-		const cleanOldTree = buildScrubbedTree(baseline, tmpIndex);
-		const cleanNewTree = buildScrubbedTree(target, tmpIndex);
+		const incoming = summarize([baseline, target], scratch);
+		const cleanOldTree = buildScrubbedTree(baseline, tmpIndex, scratch);
+		const cleanNewTree = buildScrubbedTree(target, tmpIndex, scratch);
 		requireState(cleanOldTree !== cleanNewTree, "No scrubbed upstream changes between baseline and target.");
 
-		// Synthesize two unreferenced ephemeral commits to drive ORT rename-aware 3-way cherry-pick.
-		eOld = git(["commit-tree", cleanOldTree, "-m", "ephemeral scrubbed base"]).trim();
-		eNew = git(["commit-tree", cleanNewTree, "-p", eOld, "-m", "ephemeral scrubbed target"]).trim();
-
-		// Apply scrubbed delta onto HEAD without attaching any upstream parent commit.
-		git(["cherry-pick", "--no-commit", "-X", "find-renames=75%", eNew], undefined, [0, 1]);
+		// Synthetic parents exist only in the temporary object store.
+		const eOld = git(["commit-tree", cleanOldTree, "-m", "ephemeral scrubbed base"], undefined, [0], scratch).trim();
+		const eNew = git(["commit-tree", cleanNewTree, "-p", eOld, "-m", "ephemeral scrubbed target"], undefined, [0], scratch).trim();
+		try {
+			git(["cherry-pick", "--no-commit", "-X", "find-renames=75%", eNew], undefined, [0, 1], source);
+		} finally {
+			retainIndexBlobs(source, tmpDir);
+		}
 		requireState(git(["rev-parse", "HEAD"]).trim() === head, "Expected HEAD to remain unchanged during pending sync.");
 
 		const allPaths = [...new Set(records(git(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])))];
@@ -287,7 +307,7 @@ function sync(argv) {
 		for (const rel of removed) {
 			fs.rmSync(path.join(ROOT, rel), { recursive: true, force: true });
 		}
-		changePaths(["restore", "--source=" + head, "--staged", "--worktree"], [...protectedPaths]);
+		changePaths(["restore", "--no-overlay", "--source=" + head, "--staged", "--worktree"], [...protectedPaths]);
 		requireState(
 			!records(git(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])).some(removeOnMerge),
 			"Path removal check failed.",
@@ -299,26 +319,8 @@ function sync(argv) {
 		const unresolved = git(["ls-files", "-u", "-z"]);
 		const staged = summarize(["--cached", head]);
 
-		// Scrub ephemeral state files and prune all raw upstream and ephemeral commit objects.
-		for (const stateFile of ["FETCH_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "MERGE_MSG"]) {
-			fs.rmSync(path.join(gitDir, stateFile), { force: true });
-		}
-		git(["gc", "--prune=now", "--quiet"]);
-		pruned = true;
-
-		// Zero-raw-object assertion: ephemeral commits and raw target must be completely unreachable and pruned.
-		for (const [label, obj] of [
-			["ephemeral base", eOld],
-			["ephemeral target", eNew],
-			["raw upstream target", target],
-		]) {
-			requireState(gitStatus(["cat-file", "-e", obj]) !== 0, "Failed to prune " + label + " object: " + obj);
-		}
-		if (contract.historyMode === "scrubbed-baseline" && !hadBaselineBefore) {
-			requireState(
-				gitStatus(["cat-file", "-e", baseline]) !== 0,
-				"Failed to prune raw upstream baseline object: " + baseline,
-			);
+		for (const obj of [eOld, eNew, target, baseline]) {
+			requireState(gitStatus(["cat-file", "-e", obj]) !== 0, "Unexpected upstream object in local repository.");
 		}
 
 		const report = [
@@ -355,12 +357,6 @@ function sync(argv) {
 		console.log("Sync pending (no upstream parent attached). Review " + REPORT + " and remove it before committing.");
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
-		for (const stateFile of ["FETCH_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "MERGE_MSG"]) {
-			fs.rmSync(path.join(gitDir, stateFile), { force: true });
-		}
-		if (fetchedUpstream && !pruned) {
-			gitStatus(["gc", "--prune=now", "--quiet"]);
-		}
 	}
 }
 

@@ -238,8 +238,7 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
  * undefined when nothing is shadowed, leaving normal ancestor inheritance alone.
  *
  * Returned canonicalized (realpath), because `git worktree add` writes the `.git`
- * file's `gitdir:` target in realpath form while cwd may still be symlinked
- * (macOS `/tmp` -> `/private/tmp`).
+ * file's `gitdir:` target in realpath form while cwd may still be symlinked.
  */
 function findShadowedContextFile(cwd: string): string | undefined {
 	const gitPaths = findGitPaths(cwd);

@@ -2,7 +2,7 @@
 /**
  * Isolated CLI, RPC, provider transport and runtime checks for pignull.
  *
- * - On Linux: executes child suites inside `unshare -Urn` (verifying 1.1.1.1:443 ->
+ * - On Linux: executes child suites inside `unshare -Urmn` (verifying 1.1.1.1:443 ->
  *   ENETUNREACH negative control) with an inline-compiled LD_PRELOAD libc socket/UDP/DNS
  *   tracer (`libegress_trace.so`: `getaddrinfo`, `connect`, `sendto`, `sendmsg`).
  * - On macOS: executes inside `sandbox-exec` with a fail-closed Seatbelt profile denying
@@ -45,6 +45,8 @@ const MACOS_SANDBOX_PROFILE = [
 	"(version 1)",
 	"(allow default)",
 	'(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
+	'(deny mach-lookup (global-name "com.apple.dnssd.service"))',
+	'(deny mach-lookup (global-name "com.apple.SystemConfiguration.DNSConfiguration"))',
 	'(deny network-outbound (remote ip "*:*"))',
 	'(allow network-outbound (remote ip "localhost:*"))',
 ].join("\n");
@@ -71,11 +73,15 @@ static void log_line(const char *fn, const char *family, const char *target, int
     char buf[512];
     int n = snprintf(buf, sizeof(buf), "{\\"fn\\":\\"%s\\",\\"family\\":\\"%s\\",\\"target\\":\\"%s\\",\\"port\\":%d}\\n",
                      fn, family ? family : "", target ? target : "", port);
-    if (n > 0) {
-        int fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (n > 0 && (size_t)n < sizeof(buf)) {
+        int fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (fd >= 0) { ssize_t _r = write(fd, buf, (size_t)n); (void)_r; close(fd); }
     }
     errno = saved;
+}
+
+__attribute__((constructor)) static void tracer_ready(void) {
+    log_line("ready", "", "", 0);
 }
 
 static void log_sockaddr(const char *fn, const struct sockaddr *addr) {
@@ -128,42 +134,51 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
 }
 `;
 
+// Hide host DNS brokers only inside a private mount namespace. A network
+// namespace alone still permits resolver calls over Unix domain sockets.
+const linuxSetup = `set -eu
+ip link set lo up
+for dir in /run/systemd/resolve /run/nscd /var/run/nscd; do
+  if [ -d "$dir" ]; then mount -t tmpfs -o size=4k,nosuid,nodev,noexec tmpfs "$dir"; fi
+done
+`;
+
 // Re-exec self inside an isolated OS network sandbox:
-// - Linux: `unshare -Urn`, root `unshare -n`, or `sudo -n unshare -n` + `runuser`
+// - Linux: `unshare -Urmn`, root `unshare -mn`, or `sudo -n unshare -mn` + `runuser`
 // - macOS: `sandbox-exec -p <loopback-only profile>`
 if (process.platform === "linux" && process.env.PIGNULL_IN_NETNS !== "1") {
 	const scriptPath = fileURLToPath(import.meta.url);
 	const childEnv = { ...process.env, PIGNULL_IN_NETNS: "1" };
 
-	// 1. Unprivileged user+network namespace (`unshare -Urn`)
-	const probeUnpriv = spawnSync("unshare", ["-Urn", "--", "sh", "-c", "ip link set lo up && echo OK"], {
+	// 1. Unprivileged user+network namespace (`unshare -Urmn`)
+	const probeUnpriv = spawnSync("unshare", ["-Urmn", "--", "sh", "-c", linuxSetup + "echo OK"], {
 		encoding: "utf-8",
 	});
 	if (probeUnpriv.status === 0 && probeUnpriv.stdout.includes("OK")) {
 		const res = spawnSync(
 			"unshare",
-			["-Urn", "--", "sh", "-c", 'ip link set lo up && exec "$@"', "pignull-netns", process.execPath, scriptPath],
+			["-Urmn", "--", "sh", "-c", linuxSetup + 'exec "$@"', "pignull-netns", process.execPath, scriptPath],
 			{ stdio: "inherit", env: childEnv },
 		);
 		process.exit(res.status ?? 1);
 	}
 
-	// 2. Root `unshare -n` or privileged `sudo -n unshare -n` dropping back via `runuser`
+	// 2. Root `unshare -mn` or privileged `sudo -n unshare -mn` dropping back via `runuser`
 	const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 	if (isRoot) {
-		const probeRoot = spawnSync("unshare", ["-n", "--", "sh", "-c", "ip link set lo up && echo OK"], {
+		const probeRoot = spawnSync("unshare", ["-mn", "--", "sh", "-c", linuxSetup + "echo OK"], {
 			encoding: "utf-8",
 		});
 		if (probeRoot.status === 0 && probeRoot.stdout.includes("OK")) {
 			const res = spawnSync(
 				"unshare",
-				["-n", "--", "sh", "-c", 'ip link set lo up && exec "$@"', "pignull-netns", process.execPath, scriptPath],
+				["-mn", "--", "sh", "-c", linuxSetup + 'exec "$@"', "pignull-netns", process.execPath, scriptPath],
 				{ stdio: "inherit", env: childEnv },
 			);
 			process.exit(res.status ?? 1);
 		}
 	} else {
-		const probeSudo = spawnSync("sudo", ["-n", "unshare", "-n", "--", "sh", "-c", "ip link set lo up && echo OK"], {
+		const probeSudo = spawnSync("sudo", ["-n", "unshare", "-mn", "--", "sh", "-c", linuxSetup + "echo OK"], {
 			encoding: "utf-8",
 		});
 		if (probeSudo.status === 0 && probeSudo.stdout.includes("OK")) {
@@ -173,11 +188,11 @@ if (process.platform === "linux" && process.env.PIGNULL_IN_NETNS !== "1") {
 				[
 					"-n",
 					"unshare",
-					"-n",
+					"-mn",
 					"--",
 					"sh",
 					"-c",
-					'ip link set lo up && exec runuser -u "$1" -- env PATH="$2" HOME="$3" TMPDIR="$4" CI="${5:-}" PIGNULL_REQUIRE_OS_SANDBOX="${6:-}" PIGNULL_IN_NETNS=1 "$7" "$8"',
+					linuxSetup + 'exec runuser -u "$1" -- env PATH="$2" HOME="$3" TMPDIR="$4" CI="${5:-}" PIGNULL_REQUIRE_OS_SANDBOX="${6:-}" PIGNULL_IN_NETNS=1 "$7" "$8"',
 					"pignull-netns",
 					origUser,
 					process.env.PATH ?? "",
@@ -195,7 +210,7 @@ if (process.platform === "linux" && process.env.PIGNULL_IN_NETNS !== "1") {
 	}
 
 	if (process.env.PIGNULL_REQUIRE_OS_SANDBOX === "1") {
-		console.error("FATAL: PIGNULL_REQUIRE_OS_SANDBOX=1 but neither unshare -Urn nor sudo -n unshare -n is available.");
+		console.error("FATAL: PIGNULL_REQUIRE_OS_SANDBOX=1 but neither unshare -Urmn nor sudo -n unshare -mn is available.");
 		process.exit(2);
 	}
 } else if (process.platform === "darwin" && process.env.PIGNULL_IN_SANDBOX !== "1") {
@@ -230,22 +245,25 @@ function compileTracer(tmpDir) {
 	return soPath;
 }
 
-function parseTrace(logPath) {
-	if (!fs.existsSync(logPath)) return { nonLoopbackDns: [], nonLoopbackConnects: [] };
-	const lines = fs.readFileSync(logPath, "utf-8").split("\n").filter(Boolean);
+function parseTrace(logPath, expectedPort) {
 	const nonLoopbackDns = [];
 	const nonLoopbackConnects = [];
 	const LOOPBACK_TARGETS = new Set(["127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"]);
-	for (const line of lines) {
-		try {
-			const ev = JSON.parse(line);
-			if (ev.fn === "getaddrinfo" && !LOOPBACK_TARGETS.has(ev.target)) {
-				nonLoopbackDns.push(ev.target);
-			}
-			if ((ev.fn === "connect" || ev.fn === "sendto" || ev.fn === "sendmsg") && !LOOPBACK_TARGETS.has(ev.target)) {
-				nonLoopbackConnects.push(`${ev.fn}:${ev.family}:${ev.target}:${ev.port}`);
-			}
-		} catch {}
+	if (process.platform !== "linux") return { nonLoopbackDns, nonLoopbackConnects };
+	const lines = fs.readFileSync(logPath, "utf-8").split("\n").filter(Boolean);
+	const events = lines.map((line) => JSON.parse(line));
+	assert.ok(events.some((ev) => ev.fn === "ready"), "Missing Linux tracer startup event");
+	if (expectedPort !== undefined) {
+		assert.ok(events.some((ev) => ev.fn === "connect" && ev.port === expectedPort && LOOPBACK_TARGETS.has(ev.target)),
+			"Linux tracer did not observe the local fixture connection");
+	}
+	for (const ev of events) {
+		if (ev.fn === "getaddrinfo" && !LOOPBACK_TARGETS.has(ev.target)) {
+			nonLoopbackDns.push(ev.target);
+		}
+		if ((ev.fn === "connect" || ev.fn === "sendto" || ev.fn === "sendmsg") && !LOOPBACK_TARGETS.has(ev.target)) {
+			nonLoopbackConnects.push(`${ev.fn}:${ev.family}:${ev.target}:${ev.port}`);
+		}
 	}
 	return { nonLoopbackDns, nonLoopbackConnects };
 }
@@ -419,7 +437,10 @@ async function main() {
 					resolve();
 				});
 			});
-			const modeLabel = process.platform === "darwin" ? "macOS sandbox-exec" : "Linux unshare -Urn";
+			const { address } = await dns.promises.lookup("localhost");
+			assert.ok(["::1", "127.0.0.1"].includes(address), "Local name resolution unavailable");
+			assert.ok(os.userInfo().username, "OS user lookup failed");
+			const modeLabel = process.platform === "darwin" ? "macOS sandbox-exec" : "Linux unshare -Urmn";
 			console.log(`PASS [0/8]: OS sandbox (${modeLabel}) negative controls verified (1.1.1.1:443 TCP and external DNS denied at kernel level)`);
 		}
 
@@ -448,12 +469,18 @@ async function main() {
 			"[::ffff:169.254.169.254]",
 			"::ffff:a9fe:a9fe",
 			"[fd00:ec2::254]",
+			"fe80::1",
+			"febf::123%lo0",
 			"100.100.100.200",
 			"metadata.google.internal",
 			"2852039166",
 		]) {
 			assert.throws(() => fw.assertHostAllowed("test", badHost), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
 		}
+
+		assert.throws(() => fw.assertUrlAllowed("fixture", "not a URL"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+		assert.doesNotThrow(() => fw.assertUrlAllowed("fixture", new Request("http://localhost/")));
+		assert.throws(() => fw.assertUrlAllowed("fixture", new Request("http://[fe80::1]/")), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
 
 		// Simulate undici.install() reassigning globalThis.fetch
 		const origFetch = globalThis.fetch;
@@ -473,6 +500,8 @@ async function main() {
 		// Bypass regression: dgram.Socket.prototype.connect & custom lookup on new dgram.Socket
 		const udpSock = dgram.createSocket("udp4");
 		assert.throws(() => udpSock.connect(53, "169.254.169.254"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+		assert.throws(() => udpSock.send("fixture", 53, "2852039166"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
+		assert.throws(() => udpSock.send(Buffer.from("x"), 0, 1, 53, "2852039166"), { code: "ERR_PIGNULL_EGRESS_BLOCKED" });
 		udpSock.close();
 
 		const udpCustom = new dgram.Socket({
@@ -855,6 +884,15 @@ try {
 				1500,
 			);
 			assert.equal(mock.captures.length, 0, "CLI inspection or idle RPC contacted a model endpoint");
+			const emptyModels = spawnSync(process.execPath, [CLI_BUNDLE, "--list-models"], {
+				cwd,
+				env: makeEnv(bootLog, { PIGNULL_HOME: emptyHome }),
+				encoding: "utf8",
+				timeout: 10000,
+			});
+			assert.equal(emptyModels.status, 0);
+			assert.match(emptyModels.stdout, /No models available/);
+			assert.doesNotMatch(emptyModels.stderr, /No models available/);
 			const bootTrace = parseTrace(bootLog);
 			assert.deepEqual(bootTrace.nonLoopbackDns, [], `Cold boot leaked DNS: ${bootTrace.nonLoopbackDns}`);
 			assert.deepEqual(bootTrace.nonLoopbackConnects, [], `Cold boot leaked connects/UDP: ${bootTrace.nonLoopbackConnects}`);
@@ -926,7 +964,7 @@ try {
 				assert.ok(!tool.content.includes("Script failed"), "QuickJS reported a script failure");
 				assert.ok(result.stdout.includes("OK"), "CLI did not render the reply after the tool call");
 			}
-			const wireTrace = parseTrace(wireLog);
+			const wireTrace = parseTrace(wireLog, mock.port);
 			assert.deepEqual(wireTrace.nonLoopbackDns, []);
 			assert.deepEqual(wireTrace.nonLoopbackConnects, []);
 			console.log(
@@ -949,6 +987,9 @@ try {
 				1,
 				`CacheWarmer unexpectedly fired ${mock.captures.length - 1} idle replay(s)`,
 			);
+			const idleTrace = parseTrace(wireLog, mock.port);
+			assert.deepEqual(idleTrace.nonLoopbackDns, []);
+			assert.deepEqual(idleTrace.nonLoopbackConnects, []);
 			console.log("PASS [4/8]: Default cacheWarming='off' verified (1 prompt -> 1 HTTP call through 3.8 s after reply)");
 
 			// 5. Host environment isolation verification (including gcloud ADC gate)
@@ -1094,6 +1135,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				ANTHROPIC_API_KEY: "sk-ant-sentinel",
 				ANTHROPIC_AUTH_TOKEN: "sk-ant-auth-sentinel",
 				CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-sentinel",
+				PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET: "synthetic",
 				GEMINI_API_KEY: "sentinel-gemini-key",
 				GOOGLE_API_KEY: "sentinel-google-key",
 				COPILOT_GITHUB_TOKEN: "ghu_sentinel_copilot_token",
@@ -1148,7 +1190,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					import path from "node:path";
 					import { findEnvKeys, getEnvApiKey } from ${JSON.stringify(ENV_API_KEYS_DIST)};
 					import { builtinModels } from ${JSON.stringify(AI_PROVIDERS_ALL_DIST)};
-					import { buildClaudeCodeEnvironment } from ${JSON.stringify(AI_CLAUDE_CODE_API_DIST)};
+					import { buildClaudeCodeEnvironment, runIsolatedClaudeAuth } from ${JSON.stringify(AI_CLAUDE_CODE_API_DIST)};
 					import { isAmbientAuthAllowed, PROVIDER_AUTH_ENV_VARS, resolveIsolatedMacOsKeychainPaths } from ${JSON.stringify(AI_ISOLATION_DIST)};
 					import { McpClient } from ${JSON.stringify(MCP_CLIENT_DIST)};
 					import { createDefaultTransport } from ${JSON.stringify(MCP_RUNTIME_DIST)};
@@ -1164,6 +1206,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 						"ANTHROPIC_API_KEY",
 						"ANTHROPIC_AUTH_TOKEN",
 						"CLAUDE_CODE_OAUTH_TOKEN",
+						"PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET",
 						"GEMINI_API_KEY",
 						"GOOGLE_API_KEY",
 						"COPILOT_GITHUB_TOKEN",
@@ -1208,6 +1251,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 						"ANTHROPIC_API_KEY",
 						"ANTHROPIC_AUTH_TOKEN",
 						"CLAUDE_CODE_OAUTH_TOKEN",
+						"PIGNULL_GOOGLE_AI_ULTRA_CLIENT_SECRET",
 						"GEMINI_API_KEY",
 						"GOOGLE_API_KEY",
 						"COPILOT_GITHUB_TOKEN",
@@ -1258,8 +1302,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 						assert.equal(claudeEnv.USER, undefined);
 					}
 
-					process.env.PIGNULL_CLAUDE_CODE = "1";
+					assert.equal(models.getProvider("radius"), undefined);
+					assert.ok(models.getProvider("claude-code"));
+					assert.deepEqual(await models.getAvailable("claude-code"), []);
+					assert.equal((await runIsolatedClaudeAuth("login", { stdio: "ignore" })).status, 0);
 					const claudeModels = builtinModels();
+					assert.equal((await claudeModels.getAvailable("claude-code")).length, 3);
 					const claudeModel = claudeModels.getModel("claude-code", "sonnet");
 					const claudeRes = await claudeModels
 						.streamSimple(claudeModel, { messages: [{ role: "user", content: "ping", timestamp: 1 }] })
@@ -1278,6 +1326,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 						assert.equal(fs.existsSync(claudeKc.securityPlistPath), true, "claude-code did not provision com.apple.security.plist");
 						assert.equal(fs.statSync(claudeKc.keychainPath).mode & 0o777, 0o600, "isolated.keychain-db must be 0600");
 					}
+
+					assert.equal((await runIsolatedClaudeAuth("logout", { stdio: "ignore" })).status, 0);
+					assert.deepEqual(await claudeModels.getAvailable("claude-code"), []);
 
 					// Isolated stdio MCP server spawn via createDefaultTransport
 					const expectedMcpRoot = path.join(pignullHome, "mcp", "sentinel-mcp");
@@ -1332,6 +1383,20 @@ for await (const line of createInterface({ input: process.stdin })) {
 				`Sentinel default-isolation probe failed:\nSTDOUT: ${sentinelProbe.stdout}\nSTDERR: ${sentinelProbe.stderr}`,
 			);
 
+			const listed = (expected) => {
+				const result = spawnSync(process.execPath, [CLI_BUNDLE, "--list-models", "claude-code"], {
+					cwd, env: sentinelEnv, encoding: "utf8", timeout: 10000,
+				});
+				assert.equal(result.status, 0);
+				assert.equal(result.stdout.includes("sonnet"), expected);
+			};
+			const { runIsolatedClaudeAuth } = await import(AI_CLAUDE_CODE_API_DIST);
+			listed(false);
+			assert.equal((await runIsolatedClaudeAuth("login", { hostEnv: sentinelEnv, stdio: "ignore" })).status, 0);
+			listed(true);
+			assert.equal((await runIsolatedClaudeAuth("logout", { hostEnv: sentinelEnv, stdio: "ignore" })).status, 0);
+			listed(false);
+
 			// 8c. Opt-in probe: PIGNULL_ALLOW_AMBIENT_AUTH=1 restores ambient env, Bedrock, Vertex ADC & HF token file
 			const optInProbe = spawnSync(
 				process.execPath,
@@ -1349,6 +1414,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 					await new Promise((r) => setTimeout(r, 50));
 
 					assert.equal(isAmbientAuthAllowed(), true);
+					const { buildClaudeCodeEnvironment } = await import(${JSON.stringify(AI_CLAUDE_CODE_API_DIST)});
+					const nativeEnv = await buildClaudeCodeEnvironment();
+					assert.equal(nativeEnv.CLAUDE_CODE_OAUTH_TOKEN, "sk-ant-oat-sentinel");
+					assert.equal(nativeEnv.ANTHROPIC_API_KEY, undefined);
+					assert.equal(nativeEnv.ANTHROPIC_AUTH_TOKEN, undefined);
 					const optInShellEnv = getShellEnv();
 					assert.equal(optInShellEnv.OPENAI_API_KEY, "sk-sentinel-openai", "getShellEnv should honor PIGNULL_ALLOW_AMBIENT_AUTH=1");
 					assert.equal(optInShellEnv.AWS_SECRET_ACCESS_KEY, "sentinel-aws-secret", "getShellEnv should honor PIGNULL_ALLOW_AMBIENT_AUTH=1");

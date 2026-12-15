@@ -157,6 +157,7 @@ export class FooterComponent implements Component {
 	render(width: number): string[] {
 		const state = this.session.state;
 		const { usageTotals, latestCacheHitRate, contextUsage } = this.getSessionStats();
+		const needsLogin = !state.model || (state.model.provider === "unknown" && state.model.id === "unknown");
 		const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
 		const contextPercentValue = contextUsage?.percent ?? 0;
 		const contextPercent = contextUsage?.percent !== null ? contextPercentValue.toFixed(1) : "?";
@@ -195,7 +196,9 @@ export class FooterComponent implements Component {
 		const usingSubscription = state.model
 			? state.model.provider === "kimi-coding" || this.session.modelRuntime.isUsingSubscription(state.model.provider)
 			: false;
-		if (usageTotals.cost || usingSubscription) {
+		if (state.model?.provider === "claude-code" && usingSubscription) {
+			statsParts.push("subscription");
+		} else if (usageTotals.cost || usingSubscription) {
 			const costStr = `$${usageTotals.cost.toFixed(3)}${usingSubscription ? " (sub)" : ""}`;
 			statsParts.push(costStr);
 		}
@@ -217,7 +220,7 @@ export class FooterComponent implements Component {
 			contextPercentStr = theme.fg("dim", contextPercentDisplay);
 		}
 		const dimStatsPrefix = statsParts.map((part) => theme.fg("dim", part));
-		dimStatsPrefix.push(contextPercentStr);
+		if (!needsLogin && contextWindow > 0) dimStatsPrefix.push(contextPercentStr);
 		if (areExperimentalFeaturesEnabled()) {
 			dimStatsPrefix.push(`${theme.fg("dim", "•")} ${theme.bold(theme.fg("warning", "xp"))}`);
 		}
@@ -225,7 +228,7 @@ export class FooterComponent implements Component {
 		let statsLeft = dimStatsPrefix.join(theme.fg("dim", " "));
 
 		// Add model name on the right side, plus thinking level if model supports it
-		const modelName = state.model?.id || "no-model";
+		const modelName = needsLogin ? "/login to connect a provider" : state.model!.id;
 
 		let statsLeftWidth = visibleWidth(statsLeft);
 
@@ -257,7 +260,7 @@ export class FooterComponent implements Component {
 
 		// Prepend the provider in parentheses if there are multiple providers and there's enough room
 		let rightSide = rightSideWithoutProvider;
-		if (this.footerData.getAvailableProviderCount() > 1 && state.model) {
+		if (this.footerData.getAvailableProviderCount() > 1 && state.model && !needsLogin) {
 			rightSide = theme.fg("dim", `(${state.model!.provider}) `) + rightSideWithoutProvider;
 			if (statsLeftWidth + minPadding + visibleWidth(rightSide) > width) {
 				// Too wide, fall back

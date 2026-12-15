@@ -13,7 +13,7 @@ pignull --resume
 
 `--continue` opens the most recent session for the current directory. `--resume` opens the session picker. In interactive mode, `/resume` opens the same picker and `/new` starts a new session.
 
-For a [Claude Code session](subscriptions.md#claude-pro-or-max), start with `PIGNULL_CLAUDE_CODE=1` again. The native client keeps its own history. Switching from another provider does not import the earlier conversation into Claude Code.
+For a [Claude Code session](subscriptions.md#claude-pro-or-max), use the same isolated profile and working directory. The native client keeps its own history. Switching from another provider does not import the earlier conversation into Claude Code.
 
 Each session records the working directory it was created in and never changes it. The agent runs a session in its working directory, so tools, `@path` references, project configuration, and context files resolve from there.
 

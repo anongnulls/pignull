@@ -122,6 +122,23 @@ describe("FooterComponent width handling", () => {
 		initTheme(undefined, false);
 	});
 
+	it("offers sign-in on an empty profile without displaying a placeholder model or invalid context usage", () => {
+		const session = createSession({ sessionName: "", provider: "unknown", modelId: "unknown" });
+		const footer = new FooterComponent(session, createFooterData(0));
+		const lines = footer.render(70).map(stripAnsi).join("\n");
+		expect(lines).toContain("/login");
+		expect(lines).not.toContain("unknown");
+		expect(lines).not.toContain("%/");
+	});
+
+	it("does not display placeholder subscription prices as measured amounts", () => {
+		const session = createSession({ sessionName: "", provider: "claude-code", modelId: "sonnet", usingSubscription: true });
+		const footer = new FooterComponent(session, createFooterData(1));
+		const lines = footer.render(70).map(stripAnsi).join("\n");
+		expect(lines).toContain("subscription");
+		expect(lines).not.toContain("$0.000");
+	});
+
 	it("keeps all lines within width for wide session names", () => {
 		const width = 93;
 		const session = createSession({ sessionName: "한글".repeat(30) });

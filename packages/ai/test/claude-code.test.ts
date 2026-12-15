@@ -12,9 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLAUDE_CODE_LOGIN_COMMAND, runIsolatedClaudeAuth } from "../src/api/claude-code.ts";
+import {
+	buildClaudeCodeEnvironment,
+	CLAUDE_CODE_LOGIN_COMMAND,
+	runIsolatedClaudeAuth,
+} from "../src/api/claude-code.ts";
 import { resolveIsolatedMacOsKeychainPaths } from "../src/isolation.ts";
-import { builtinModels } from "../src/providers/all.ts";
+import { builtinModels, getBuiltinProviders } from "../src/providers/all.ts";
 import { claudeCodeProvider } from "../src/providers/claude-code.ts";
 import type { Context, UserMessage } from "../src/types.ts";
 
@@ -113,9 +117,12 @@ else if (prompt === "client failure") {
 		rmSync(directory, { recursive: true, force: true });
 	});
 
-	it("requires explicit opt-in and does not start a client during model discovery", async () => {
-		vi.stubEnv("PIGNULL_CLAUDE_CODE", "");
-		expect(builtinModels().getProvider("claude-code")).toBeUndefined();
+	it("registers the subscription without auto-selecting an unsigned client or advertising disabled services", async () => {
+		vi.stubEnv("PIGNULL_CLAUDE_CODE", undefined);
+		expect(builtinModels().getProvider("claude-code")).toBeDefined();
+		expect(await builtinModels().getAvailable("claude-code")).toEqual([]);
+		expect(builtinModels().getProvider("radius")).toBeUndefined();
+		expect(getBuiltinProviders()).not.toContain("radius");
 		vi.stubEnv("PIGNULL_CLAUDE_CODE", "1");
 		const models = builtinModels();
 		expect((await models.getAvailable("claude-code")).map((model) => model.id)).toEqual(["sonnet", "opus", "haiku"]);
@@ -205,6 +212,19 @@ else if (prompt === "client failure") {
 		expect(CLAUDE_CODE_LOGIN_COMMAND).toBe("pignull auth login claude-code");
 	});
 
+	it.each(["1", "on", "Yes", "TRUE"])(
+		"honors explicit ambient subscription auth (%s) without forwarding API billing keys",
+		async (flag) => {
+			vi.stubEnv("PIGNULL_ALLOW_AMBIENT_AUTH", flag);
+			vi.stubEnv("PIGNULL_CLAUDE_CODE", undefined);
+			expect((await builtinModels().getAuth("claude-code"))?.source).toBe("CLAUDE_CODE_OAUTH_TOKEN");
+			const env = await buildClaudeCodeEnvironment();
+			expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("synthetic");
+			expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+			expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+		},
+	);
+
 	it("runs isolated claude auth subcommands with synthetic HOME, CLAUDE_CONFIG_DIR, and macOS isolated keychain", async () => {
 		const authDumpPath = join(directory, "auth-dump.json");
 		writeFileSync(
@@ -223,7 +243,9 @@ fs.writeFileSync(${JSON.stringify(authDumpPath)}, JSON.stringify({
 `,
 			{ mode: 0o700 },
 		);
+		vi.stubEnv("PIGNULL_CLAUDE_CODE", undefined);
 		const result = await runIsolatedClaudeAuth("login", { stdio: "ignore" });
+		expect((await builtinModels().getAvailable("claude-code")).map((m) => m.id)).toEqual(["sonnet", "opus", "haiku"]);
 		expect(result.status).toBe(0);
 		expect(result.profileDir).toBe(join(pignullHome, "providers", "claude"));
 		const dump = JSON.parse(readFileSync(authDumpPath, "utf8")) as Record<string, unknown>;
@@ -234,8 +256,12 @@ fs.writeFileSync(${JSON.stringify(authDumpPath)}, JSON.stringify({
 		expect(dump.XDG_CONFIG_HOME).toBe(join(pignullHome, "providers", "claude", "xdg", "config"));
 		expect(dump.CARGO_HOME).toBeUndefined();
 		expect(dump.ANTHROPIC_API_KEY).toBeUndefined();
+		expect((await runIsolatedClaudeAuth("logout", { stdio: "ignore" })).status).toBe(0);
+		expect(await builtinModels().getAvailable("claude-code")).toEqual([]);
 		if (process.platform === "darwin") {
-			const kcPaths = resolveIsolatedMacOsKeychainPaths(realpathSync(join(pignullHome, "providers", "claude", "home")));
+			const kcPaths = resolveIsolatedMacOsKeychainPaths(
+				realpathSync(join(pignullHome, "providers", "claude", "home")),
+			);
 			expect(existsSync(kcPaths.keychainPath)).toBe(true);
 			expect(existsSync(kcPaths.securityPlistPath)).toBe(true);
 		}
