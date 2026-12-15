@@ -67,7 +67,7 @@ import { assertValidSessionId, SessionManager } from "./core/session-manager.ts"
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
+import { ProjectTrustStore } from "./core/trust-manager.ts";
 import { builtInExtensions } from "./extensions/index.ts";
 import { loadMcpCommand } from "./extensions/mcp/cli.lazy.ts";
 import { runMigrations, showDeprecationWarnings } from "./migrations.ts";
@@ -76,7 +76,7 @@ import { InteractiveMode, runPrintMode, runRpcMode } from "./modes/index.ts";
 import { initTheme, setThemeJsonValidator, stopThemeWatcher } from "./modes/interactive/theme/theme.ts";
 import { validateThemeJson } from "./modes/interactive/theme/theme-schema.ts";
 import { handleConfigCommand, handlePackageCommand } from "./package-manager-cli.ts";
-import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
+import { canonicalizePath, isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
 
 const EXTENSION_LOAD_FAILURE_HINT = `Hint: Start without extensions using "${APP_NAME} -ne".`;
 
@@ -736,13 +736,16 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// Decide the final runtime cwd before creating cwd-bound runtime services.
 	// --session and --resume may select a session from another project, so project-local
 	// settings, resources, provider registrations, and models must be resolved only after
-	// the target session cwd is known. The startup-cwd settings manager is used only for
-	// sessionDir lookup during session selection.
+	// the target session cwd is known. Only consult a previously approved project for
+	// sessionDir here. Resolve trust separately for the selected session before loading resources.
+	const trustStore = new ProjectTrustStore(agentDir);
 	const envSessionDir = process.env[ENV_SESSION_DIR];
 	const sessionDir =
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
-		startupSettingsManager.getSessionDir();
+		((parsed.projectTrustOverride ?? trustStore.get(cwd))
+			? SettingsManager.create(cwd, agentDir, { projectTrusted: true }).getSessionDir()
+			: startupSettingsManager.getSessionDir());
 	let sessionManager = await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager);
 	const missingSessionCwdIssue = getMissingSessionCwdIssue(sessionManager, cwd);
 	if (missingSessionCwdIssue) {
@@ -779,12 +782,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 	time("createSessionManager");
 
-	const trustStore = new ProjectTrustStore(agentDir);
-	const sessionCwd = sessionManager.getCwd();
-	const autoTrustOnReloadCwd =
-		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
-			? sessionCwd
-			: undefined;
 	const trustPromptMode: AppMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
 	const projectTrustByCwd = new Map<string, boolean>();
 
@@ -811,45 +808,43 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}) => {
 		const isInitialRuntime = sessionStartEvent === undefined;
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
-		const cachedProjectTrust = projectTrustByCwd.get(cwd);
-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
-		const shouldResolveProjectTrust =
-			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
-		const projectTrusted = shouldResolveProjectTrust
-			? false
-			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
-		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+		const trustPath = canonicalizePath(resolvePath(cwd));
+		const projectTrusted = parsed.projectTrustOverride ?? projectTrustByCwd.get(trustPath);
+		const runtimeSettingsManager = SettingsManager.create(trustPath, agentDir, { projectTrusted });
 		const services = await createAgentSessionServices({
-			cwd,
+			cwd: trustPath,
 			agentDir,
 			settingsManager: runtimeSettingsManager,
 			modelRuntimeSignal: AbortSignal.timeout(15_000),
 			extensionFlagValues: parsed.unknownFlags,
-			resourceLoaderReloadOptions: shouldResolveProjectTrust
-				? {
-						resolveProjectTrust: async ({ extensionsResult }) => {
-							const trusted = await resolveProjectTrusted({
-								cwd,
-								trustStore,
-								trustOverride: parsed.projectTrustOverride,
-								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
-								extensionsResult,
-								projectTrustContext:
-									projectTrustContext ??
-									createProjectTrustContext({
-										cwd,
-										mode: isInitialRuntime ? trustPromptMode : appMode,
-										settingsManager: startupSettingsManager,
-										hasUI: isInitialRuntime && trustPromptMode === "interactive",
-									}),
-								onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
-							});
-							projectTrustByCwd.set(cwd, trusted);
-							return trusted;
-						},
-					}
-				: undefined,
 			resourceLoaderOptions: {
+				projectTrust:
+					projectTrusted === undefined
+						? {
+								trustWhenEmpty: trustStore.get(trustPath) !== false,
+								resolve: async ({ extensionsResult, projectTrustContext: reloadContext }) => {
+									const trusted = await resolveProjectTrusted({
+										cwd: trustPath,
+										requireDecision: true,
+										trustStore,
+										defaultProjectTrust: runtimeSettingsManager.getDefaultProjectTrust(),
+										extensionsResult,
+										projectTrustContext:
+											reloadContext ??
+											projectTrustContext ??
+											createProjectTrustContext({
+												cwd,
+												mode: isInitialRuntime ? trustPromptMode : appMode,
+												settingsManager: startupSettingsManager,
+												hasUI: isInitialRuntime && trustPromptMode === "interactive",
+											}),
+										onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
+									});
+									projectTrustByCwd.set(trustPath, trusted);
+									return trusted;
+								},
+							}
+						: undefined,
 				packageCommandOutput,
 				onPackageProgress,
 				additionalExtensionPaths: resolvedExtensionPaths,
@@ -1037,7 +1032,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			startupDiagnostics: startupDiagnostics.filter((d) => d.message !== formatNoModelsAvailableMessage()),
 			// A fallback to another model is already in startupDiagnostics.
 			modelFallbackMessage: session.model ? undefined : modelFallbackMessage,
-			autoTrustOnReloadCwd,
 			initialMessage,
 			initialImages,
 			initialMessages: parsed.messages,

@@ -12,7 +12,6 @@ import {
 	type McpOAuthClientOptions,
 	type McpOAuthSettings,
 	registeredRedirectUrls,
-	timedFetch,
 } from "./client-settings.ts";
 import { parseWwwAuthenticate } from "./discovery.ts";
 import { McpOAuthAuthorizationRequiredError } from "./errors.ts";
@@ -124,7 +123,7 @@ export async function refreshStoredTokens(
 		serverUrl: client.serverUrl,
 		resourceMetadataUrl: options.challenge?.resourceMetadataUrl,
 		authorizationServerMetadataUrl: client.settings.authServerMetadataUrl,
-		fetch: timedFetch(options.fetch),
+		fetch: options.fetch,
 		refreshOnly: true,
 	});
 }

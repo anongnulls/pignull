@@ -1,3 +1,4 @@
+import { plainTerminalText } from "@earendil-works/pi-tui";
 import * as Diff from "diff";
 import { theme } from "../theme/theme.ts";
 
@@ -93,7 +94,7 @@ export interface RenderDiffOptions {
  * - Added lines: green, with inverse on changed tokens
  */
 export function renderDiff(diffText: string, _options: RenderDiffOptions = {}): string {
-	const lines = diffText.split("\n");
+	const lines = plainTerminalText(diffText).split("\n");
 	const result: string[] = [];
 
 	let i = 0;

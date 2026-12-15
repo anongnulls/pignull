@@ -97,6 +97,7 @@ import {
 	type MessageEndEvent,
 	type MessageStartEvent,
 	type MessageUpdateEvent,
+	type ProjectTrustContext,
 	type ReplacedSessionContext,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
@@ -2715,6 +2716,10 @@ export class AgentSession {
 		return this._followUpMessages;
 	}
 
+	isProjectTrusted(): boolean {
+		return this.settingsManager.isProjectTrusted() || this.resourceLoader.isImplicitlyTrusted?.() === true;
+	}
+
 	get resourceLoader(): ResourceLoader {
 		return this._resourceLoader;
 	}
@@ -3721,7 +3726,7 @@ export class AgentSession {
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
 				isIdle: () => this.isIdle,
-				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
+				isProjectTrusted: () => this.isProjectTrusted(),
 				getSignal: () => this.agent.signal,
 				abort: () => {
 					if (this._extensionAbortHandler) {
@@ -3950,7 +3955,10 @@ export class AgentSession {
 		});
 	}
 
-	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
+	async reload(options?: {
+		projectTrustContext?: ProjectTrustContext;
+		beforeSessionStart?: () => void | Promise<void>;
+	}): Promise<void> {
 		if (this.isStreaming) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}
@@ -3971,9 +3979,9 @@ export class AgentSession {
 				: [];
 		const previousDefaultTools = new Set(getDefaultTools());
 		await this.settingsManager.reload();
-		this.syncQueueModesFromSettings();
 		resetApiProviders();
-		await this._resourceLoader.reload();
+		await this._resourceLoader.reload({ projectTrustContext: options?.projectTrustContext });
+		this.syncQueueModesFromSettings();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));

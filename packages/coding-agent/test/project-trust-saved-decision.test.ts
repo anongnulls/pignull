@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,7 +28,7 @@ interface Dirs {
 	extensionFile: string;
 }
 
-function setup(): Dirs {
+function setup(reloadDecision?: "yes" | "no" | "undecided"): Dirs {
 	const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-project-trust-saved-")));
 	tempDirs.push(tempRoot);
 	const dirs = {
@@ -43,7 +43,7 @@ function setup(): Dirs {
 	writeFileSync(join(dirs.projectDir, "AGENTS.md"), "# untrusted\n");
 	writeFileSync(
 		dirs.extensionFile,
-		`import { writeFileSync } from "node:fs";
+		`import { mkdirSync, writeFileSync } from "node:fs";
 export default function (pi) {
 	pi.registerProvider("trust-probe", {
 		baseUrl: "https://trust-probe.invalid/v1",
@@ -59,8 +59,21 @@ export default function (pi) {
 			maxTokens: 1000,
 		}],
 	});
-	pi.on("session_start", (_event, ctx) => {
-		writeFileSync(${JSON.stringify(dirs.probeFile)}, JSON.stringify({ trusted: ctx.isProjectTrusted() }));
+	const decision = ${JSON.stringify(reloadDecision)};
+	if (decision) {
+		pi.on("project_trust", () => ({ trusted: decision }));
+		pi.registerCommand("probe-reload", {
+			description: "Simulate project resources appearing during a session",
+			handler: async (_args, ctx) => {
+				mkdirSync(".pignull/extensions", { recursive: true });
+				writeFileSync(".pignull/extensions/new.ts", 'import { appendFileSync } from "node:fs"; appendFileSync("loads", "x"); export default function() {}');
+				await ctx.reload();
+			},
+		});
+	}
+	pi.on("session_start", (event, ctx) => {
+		if (decision && event.reason !== "reload") return;
+		writeFileSync(${JSON.stringify(dirs.probeFile)}, JSON.stringify({ trusted: ctx.isProjectTrusted(), sessionDir: ctx.sessionManager.getSessionDir() }));
 		process.exit(0);
 	});
 }
@@ -69,14 +82,14 @@ export default function (pi) {
 	return dirs;
 }
 
-async function probeProjectTrust(dirs: Dirs): Promise<boolean> {
+async function probeProjectTrust(dirs: Dirs, command = "hi", flags = ["--no-session"]): Promise<boolean> {
 	const child = spawn(
 		process.execPath,
 		[
 			"--import",
 			sourceResolverUrl,
 			cliPath,
-			"--no-session",
+			...flags,
 			"-e",
 			dirs.extensionFile,
 			"--provider",
@@ -84,7 +97,7 @@ async function probeProjectTrust(dirs: Dirs): Promise<boolean> {
 			"--model",
 			"trust-probe-model",
 			"-p",
-			"hi",
+			command,
 		],
 		{
 			cwd: dirs.projectDir,
@@ -125,6 +138,38 @@ describe("saved project trust for projects without trust-requiring resources", (
 
 		expect(await probeProjectTrust(dirs)).toBe(true);
 	}, 30_000);
+
+	it.each(["yes", "no", "undecided"] as const)(
+		"checks newly added resources on CLI reload (%s)",
+		async (decision) => {
+			const dirs = setup(decision);
+			const loads = join(dirs.projectDir, "loads");
+			expect(await probeProjectTrust(dirs, "/probe-reload")).toBe(decision === "yes");
+			if (decision === "yes") expect(readFileSync(loads, "utf8")).toBe("x");
+			else expect(existsSync(loads)).toBe(false);
+			expect(new ProjectTrustStore(dirs.agentDir).get(dirs.projectDir)).toBeNull();
+		},
+		30_000,
+	);
+
+	it.each([
+		{ saved: false, flags: [], expected: false },
+		{ saved: true, flags: [], expected: true },
+		{ saved: true, flags: ["--no-approve"], expected: false },
+	])(
+		"uses a project session directory only when approved ($saved, $flags)",
+		async ({ saved, flags, expected }) => {
+			const dirs = setup();
+			const sessions = join(dirs.projectDir, "sessions");
+			mkdirSync(join(dirs.projectDir, ".pignull"));
+			writeFileSync(join(dirs.projectDir, ".pignull", "settings.json"), JSON.stringify({ sessionDir: sessions }));
+			new ProjectTrustStore(dirs.agentDir).set(dirs.projectDir, saved);
+			expect(await probeProjectTrust(dirs, "hi", flags)).toBe(expected);
+			const result = JSON.parse(readFileSync(dirs.probeFile, "utf8")) as { sessionDir: string };
+			expect(result.sessionDir === sessions).toBe(expected);
+		},
+		30_000,
+	);
 
 	it("resolveProjectTrusted honors the saved decision before auto-trust", async () => {
 		const dirs = setup();

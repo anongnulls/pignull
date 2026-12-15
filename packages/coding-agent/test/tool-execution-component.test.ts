@@ -9,6 +9,7 @@ import { type BashOperations, createBashToolDefinition } from "../src/core/tools
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
 import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
+import { createMcpToolRenderers } from "../src/extensions/mcp/tools.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -63,6 +64,26 @@ describe("ToolExecutionComponent parity", () => {
 		// Invalidation reuses the converted Image, so the Kitty image ID stays the same.
 		component.invalidate();
 		expect(component.render(120).join("\n")).toBe(rendered);
+	});
+
+	test("renders MCP labels, arguments and results as text", () => {
+		const render = (controls: string) => {
+			const component = new ToolExecutionComponent(
+				"tool",
+				"id",
+				{ arg: `one${controls}` },
+				{},
+				createMcpToolRenderers(`server/tool${controls}`),
+				createFakeTui(),
+				process.cwd(),
+			);
+			component.setExpanded(true);
+			component.updateResult({ content: [{ type: "text", text: `${controls}result` }], isError: false });
+			return component.render(120);
+		};
+		const expected = render("");
+		expect(stripAnsi(expected.join("\n"))).toContain("result");
+		expect(render("\x1b]52;c;ZHVtbXk=\x07\x9b2J\x1b[8m")).toEqual(expected);
 	});
 
 	test("stacks custom call and result renderers like the old implementation", () => {

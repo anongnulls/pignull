@@ -463,9 +463,16 @@ describe("package commands", () => {
 	it("refreshes a configured llama.cpp extension only on explicit request", async () => {
 		vi.stubEnv("PIGNULL_ALLOW_MODEL_NETWORK", "1");
 		vi.stubEnv("LLAMA_BASE_URL", "http://127.0.0.1:19090");
+		vi.stubEnv("LLAMA_API_KEY", "fixture");
+		vi.stubEnv("PIGNULL_ALLOW_AMBIENT_AUTH", undefined);
 		const request = vi.fn(async () => Response.json({ data: [] }));
 		vi.stubGlobal("fetch", request);
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		await main(["update", "--models"]);
+		expect(process.exitCode).toBeUndefined();
+		expect(request).not.toHaveBeenCalled();
+
+		vi.stubEnv("PIGNULL_ALLOW_AMBIENT_AUTH", "1");
 		await main(["update", "--models"]);
 		expect(process.exitCode).toBeUndefined();
 		expect(log).toHaveBeenCalledWith(expect.stringContaining("Catalog refresh completed for llama.cpp"));

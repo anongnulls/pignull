@@ -80,7 +80,7 @@ describe("compaction model overrides", () => {
 				compaction: { reserveTokens: 1024, modelOverrides: { [modelKey]: { keepRecentTokens: 2000 } } },
 			}),
 		);
-		const manager = SettingsManager.fromStorage(storage);
+		const manager = SettingsManager.fromStorage(storage, { projectTrusted: true });
 		expect(manager.getCompactionSettings(model)).toEqual({
 			enabled: true,
 			reserveTokens: 400000,

@@ -11,6 +11,11 @@ describe("renderDiff", () => {
 		expect(stripAnsi(renderDiff(lines.join("\n")))).toBe(lines.join("\n"));
 	});
 
+	it("removes controls before computing and styling inline changes", () => {
+		const clean = "-1 old\n+1 new";
+		expect(renderDiff("-1 \x1b[8mold\n+1 new\x1b]52;c;ZHVtbXk=\x07")).toBe(renderDiff(clean));
+	});
+
 	it.each([
 		{
 			name: "text is inserted at the start of a line",

@@ -13,7 +13,6 @@ import {
 	type McpOAuthClientOptions,
 	offersClientMetadataDocument,
 	registeredRedirectUrls,
-	timedFetch,
 } from "./client-settings.ts";
 import { McpRefreshLockBusyError } from "./errors.ts";
 import { authorizeMcp, type OAuthFlowOptions, stepUpScope } from "./flow.ts";
@@ -214,7 +213,7 @@ export async function completeMcpSignIn(
 function flowOptions(options: McpSignInOptions): OAuthFlowOptions {
 	return {
 		serverUrl: options.serverUrl,
-		fetch: timedFetch(),
+		approvedRegistrationEndpoint: options.settings.approvedRegistrationEndpoint,
 		signal: options.signal,
 		resourceMetadataUrl: options.challenge?.resourceMetadataUrl,
 		authorizationServerMetadataUrl: options.settings.authServerMetadataUrl,

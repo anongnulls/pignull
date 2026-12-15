@@ -1,3 +1,4 @@
+import { styledTerminalText } from "../terminal-text.ts";
 import type { Component } from "../tui.ts";
 import { truncateToWidth, visibleWidth } from "../utils.ts";
 
@@ -41,7 +42,7 @@ export class TruncatedText implements Component {
 		}
 
 		// Truncate text if needed (accounting for ANSI codes)
-		const displayText = truncateToWidth(singleLineText, availableWidth);
+		const displayText = truncateToWidth(styledTerminalText(singleLineText), availableWidth);
 
 		// Add horizontal padding
 		const leftPadding = " ".repeat(this.paddingX);

@@ -55,10 +55,13 @@ type ReloadCommandContext = {
 	session: {
 		isStreaming: boolean;
 		isCompacting: boolean;
-		reload: (options?: { beforeSessionStart?: () => void | Promise<void> }) => Promise<void>;
+		reload: (options?: {
+			projectTrustContext?: unknown;
+			beforeSessionStart?: () => void | Promise<void>;
+		}) => Promise<void>;
 		resourceLoader: { getThemes: () => { themes: [] } };
 		extensionRunner: unknown;
-		modelRegistry: { getError: () => string | undefined };
+		modelRuntime: { getError: () => string | undefined };
 	};
 	settingsManager: {
 		getHttpIdleTimeoutMs: () => number;
@@ -69,7 +72,7 @@ type ReloadCommandContext = {
 		getShowHardwareCursor: () => boolean;
 		getClearOnShrink: () => boolean;
 	};
-	keybindings: { reload: () => void };
+	keybindings: { reload: () => void; getLoadError: () => undefined };
 	customHeader?: unknown;
 	builtInHeader?: unknown;
 	editorContainer: { clear: () => void; addChild: (component: unknown) => void };
@@ -87,7 +90,9 @@ type ReloadCommandContext = {
 	setupAutocompleteProvider: () => void;
 	setupExtensionShortcuts: (runner: unknown) => void;
 	showLoadedResources: (options: unknown) => void;
-	maybeSaveImplicitProjectTrustAfterReload: () => boolean;
+	sessionManager: { getCwd: () => string };
+	createProjectTrustContext: (cwd: string) => unknown;
+	applyRuntimeSettings: () => void;
 	showStatus: (message: string) => void;
 	showWarning: (message: string) => void;
 	showError: (message: string) => void;
@@ -129,7 +134,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			},
 			resourceLoader: { getThemes: () => ({ themes: [] }) },
 			extensionRunner: {},
-			modelRegistry: { getError: () => undefined },
+			modelRuntime: { getError: () => undefined },
 			...overrides.session,
 		},
 		settingsManager: {
@@ -142,7 +147,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			getClearOnShrink: () => false,
 			...overrides.settingsManager,
 		},
-		keybindings: { reload: () => {}, ...overrides.keybindings },
+		keybindings: { reload: () => {}, getLoadError: () => undefined, ...overrides.keybindings },
 		editorContainer: { clear: () => {}, addChild: () => {}, ...overrides.editorContainer },
 		ui: {
 			setFocus: () => {},
@@ -161,7 +166,9 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 		setupAutocompleteProvider: overrides.setupAutocompleteProvider ?? (() => {}),
 		setupExtensionShortcuts: overrides.setupExtensionShortcuts ?? (() => {}),
 		showLoadedResources: overrides.showLoadedResources ?? (() => {}),
-		maybeSaveImplicitProjectTrustAfterReload: overrides.maybeSaveImplicitProjectTrustAfterReload ?? (() => false),
+		sessionManager: { getCwd: () => "/repo" },
+		createProjectTrustContext: (cwd) => ({ cwd, hasUI: true }),
+		applyRuntimeSettings: () => {},
 		showStatus: overrides.showStatus ?? (() => {}),
 		showWarning: overrides.showWarning ?? (() => {}),
 		showError: overrides.showError ?? (() => {}),
@@ -424,6 +431,7 @@ describe("regression #5943: session_start transient UI", () => {
 			settingsManager: { getHideThinkingBlock: () => true },
 			session: {
 				reload: async (options) => {
+					expect(options?.projectTrustContext).toEqual({ cwd: "/repo", hasUI: true });
 					events.push("reload");
 					await options?.beforeSessionStart?.();
 					events.push(`start:${context.hideThinkingBlock}`);

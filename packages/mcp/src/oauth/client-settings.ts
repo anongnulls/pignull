@@ -5,7 +5,6 @@
  */
 
 import { createHash } from "node:crypto";
-import type { McpFetch } from "../auth-provider.ts";
 import type { OAuthClientMetadataDocument } from "./flow.ts";
 import { McpOAuthProvider, type McpOAuthStateStore } from "./provider.ts";
 import type { AuthorizationServerMetadata, OAuthClientInformationMixed } from "./types.ts";
@@ -47,6 +46,8 @@ export interface McpOAuthSettings {
 	 * that advertise a wrong authorization server or none. It is trusted as configured.
 	 */
 	authServerMetadataUrl?: URL;
+	/** Approved exact registration URL when hosted outside the issuer origin. */
+	approvedRegistrationEndpoint?: URL;
 }
 
 /**
@@ -169,20 +170,6 @@ function callbackId(serverUrl: string): string {
 /** Redirect URIs a stored client was registered with. */
 export function registeredRedirectUrls(client: OAuthClientInformationMixed | undefined): string[] {
 	return client && "redirect_uris" in client ? client.redirect_uris : [];
-}
-
-/**
- * Bounds each request to the authorization server, so an unresponsive one cannot hold the refresh lock,
- * delay shutdown, or keep a sign-in waiting for long.
- */
-const OAUTH_REQUEST_TIMEOUT_MS = 15_000;
-
-/** `fetch` with `OAUTH_REQUEST_TIMEOUT_MS` per request, on top of the request's own signal. */
-export function timedFetch(fetch: McpFetch = globalThis.fetch): McpFetch {
-	return (input, init) => {
-		const timeout = AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS);
-		return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
-	};
 }
 
 const CALLBACK_HOST = "127.0.0.1";

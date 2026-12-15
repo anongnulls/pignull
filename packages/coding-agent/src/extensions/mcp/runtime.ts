@@ -257,6 +257,9 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			scope: oauth.scope,
 			clientName: oauth.clientName,
 			clientRegistration: oauth.clientRegistration,
+			approvedRegistrationEndpoint: oauth.approvedRegistrationEndpoint
+				? new URL(oauth.approvedRegistrationEndpoint)
+				: undefined,
 			authServerMetadataUrl: oauth.authServerMetadataUrl ? new URL(oauth.authServerMetadataUrl) : undefined,
 		};
 	}

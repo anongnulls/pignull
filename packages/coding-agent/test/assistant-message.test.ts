@@ -66,6 +66,26 @@ describe("AssistantMessageComponent", () => {
 		initTheme("dark");
 	});
 
+	test("discards streamed and replayed controls without suppressing Markdown emphasis", () => {
+		initTheme("dark");
+		const component = new AssistantMessageComponent();
+		component.updateContent(createAssistantMessage([{ type: "text", text: "ok\x1b]52;" }]), true);
+		expect(component.render(40).join("")).not.toContain("\x1b]52;");
+		const message = createAssistantMessage([
+			{ type: "thinking", thinking: "\x1b[99;99H考" },
+			{ type: "text", text: "ok\x1b]52;c;ZHVtbXk=\x07 **🙂**" },
+		]);
+		component.updateContent(message);
+		const expected = new AssistantMessageComponent(
+			createAssistantMessage([
+				{ type: "thinking", thinking: "考" },
+				{ type: "text", text: "ok **🙂**" },
+			]),
+		).render(40);
+		expect(component.render(40)).toEqual(expected);
+		expect(new AssistantMessageComponent(message).render(40)).toEqual(expected);
+	});
+
 	test("adds OSC 133 zone markers to assistant messages without tool calls", () => {
 		initTheme("dark");
 
@@ -350,12 +370,17 @@ describe("AssistantMessageComponent", () => {
 		]);
 	});
 
-	test("uses configured output padding for user messages", () => {
-		initTheme("dark");
+	test.each([
+		["mono-dark", "▎hello"],
+		["mono-light", "▎hello"],
+		["dark", " hello"],
+		["light", " hello"],
+	])("uses configured output padding for user messages in %s", (name, prefix) => {
+		initTheme(name);
 
 		const paddedComponent = new UserMessageComponent("hello", undefined, 1);
 		const paddedLines = paddedComponent.render(40).map((line) => stripAnsi(line));
-		expect(paddedLines.some((line) => line.startsWith("▎hello"))).toBe(true);
+		expect(paddedLines.some((line) => line.startsWith(prefix))).toBe(true);
 
 		const unpaddedComponent = new UserMessageComponent("hello", undefined, 0);
 		const unpaddedLines = unpaddedComponent.render(40).map((line) => stripAnsi(line));

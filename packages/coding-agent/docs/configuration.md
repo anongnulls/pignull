@@ -1,6 +1,6 @@
 # Configuration
 
-The CLI reads user and project settings. User-level configuration lives in the agent directory, which defaults to `~/.pignull/agent`. Project configuration lives in `.pignull` under the working directory and loads after [project trust](security.md#understand-project-trust) is granted. The only exception is `sessionDir`, which pignull reads before resolving trust so it can locate sessions.
+The CLI reads user and project settings. User-level configuration lives in the agent directory, which defaults to `~/.pignull/agent`. Project configuration lives in `.pignull` under the working directory and loads after [project trust](security.md#understand-project-trust) is granted. To locate sessions before runtime trust resolution, the CLI consults a project’s `sessionDir` only with saved trust or `--approve`. Use `--no-approve` to skip project settings even when trust is saved.
 
 In interactive mode, use `/settings` to change common preferences. For other options, ask pignull to update the configuration or edit the relevant files directly. Run `/reload` after manually changing settings, keybindings, instructions, or resources.
 

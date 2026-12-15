@@ -20,6 +20,13 @@ import {
 	OAuthRegistrationError,
 } from "./errors.ts";
 import {
+	OAuthDestinationError,
+	type OAuthRequestOptions,
+	oauthDeadline,
+	oauthLookup,
+	oauthRequest,
+} from "./request.ts";
+import {
 	type AuthorizationServerMetadata,
 	isHttpUrl,
 	type OAuthClientInformation,
@@ -80,8 +87,10 @@ export interface OAuthFlowOptions {
 	 * wrong authorization server or none. It is trusted as configured. Must use https, except on loopback.
 	 */
 	authorizationServerMetadataUrl?: URL;
+	/** Explicit exception for a registration endpoint on another public origin. */
+	approvedRegistrationEndpoint?: URL;
 	fetch?: McpFetch;
-	/** Aborts every request of the flow. Requests have no time limit of their own; combine with a timeout as needed. */
+	/** Aborts every request of the flow. Each request also has a 15 second timeout. */
 	signal?: AbortSignal;
 	skipIssuerValidation?: boolean;
 	/**
@@ -104,13 +113,11 @@ export interface OAuthFlowOptions {
 export type OAuthFlowResult = "AUTHORIZED" | "REDIRECT";
 type ClientAuthMethod = "client_secret_basic" | "client_secret_post" | "none";
 
-export interface TokenRequestOptions {
+export interface TokenRequestOptions extends OAuthRequestOptions {
 	metadata?: AuthorizationServerMetadata;
 	clientInformation: OAuthClientInformationMixed;
 	resource?: string;
 	addClientAuthentication?: AddClientAuthentication;
-	fetch?: McpFetch;
-	signal?: AbortSignal;
 }
 
 function loopback(hostname: string): boolean {
@@ -233,11 +240,10 @@ async function tokenRequest(
 			params,
 		);
 	}
-	const response = await (options.fetch ?? globalThis.fetch)(url, {
+	const response = await oauthRequest(url, options, {
 		method: "POST",
 		headers,
 		body: params,
-		signal: options.signal,
 	});
 	const text = await response.text();
 	let value: unknown;
@@ -258,31 +264,37 @@ async function tokenRequest(
 
 export async function registerClient(
 	authorizationServerUrl: string | URL,
-	options: {
+	options: OAuthRequestOptions & {
 		metadata?: AuthorizationServerMetadata;
 		clientMetadata: OAuthClientMetadata;
 		scope?: string;
-		fetch?: McpFetch;
-		signal?: AbortSignal;
+		approvedRegistrationEndpoint?: URL;
 	},
 ): Promise<OAuthClientInformationFull> {
 	const endpoint = options.metadata?.registration_endpoint;
 	if (options.metadata && !endpoint)
 		throw new Error("Authorization server does not support dynamic client registration");
-	const response = await (options.fetch ?? globalThis.fetch)(
-		new URL(endpoint ?? new URL("/register", authorizationServerUrl)),
-		{
-			method: "POST",
-			headers: { Accept: "application/json", "content-type": "application/json" },
-			body: JSON.stringify({
-				...options.clientMetadata,
-				application_type:
-					options.clientMetadata.application_type ?? applicationType(options.clientMetadata.redirect_uris),
-				...(options.scope ? { scope: options.scope } : {}),
-			}),
-			signal: options.signal,
-		},
-	);
+	const issuer = new URL(authorizationServerUrl);
+	if (options.metadata) {
+		const advertised = new URL(options.metadata.issuer);
+		if (advertised.origin !== issuer.origin) throw new OAuthIssuerMismatchError(issuer.origin, advertised.origin);
+	}
+	const url = new URL(endpoint ?? new URL("/register", issuer));
+	// Without metadata only the configured MCP origin is authoritative for the legacy /register fallback.
+	const expected = !options.metadata && options.serverUrl ? new URL(options.serverUrl).origin : issuer.origin;
+	if (url.origin !== expected && url.href !== options.approvedRegistrationEndpoint?.href) {
+		throw new OAuthDestinationError("OAuth registration endpoint must match the issuer origin");
+	}
+	const response = await oauthRequest(url, options, {
+		method: "POST",
+		headers: { Accept: "application/json", "content-type": "application/json" },
+		body: JSON.stringify({
+			...options.clientMetadata,
+			application_type:
+				options.clientMetadata.application_type ?? applicationType(options.clientMetadata.redirect_uris),
+			...(options.scope ? { scope: options.scope } : {}),
+		}),
+	});
 	if (!response.ok) throw new OAuthRegistrationError(response.status, await response.text());
 	return parseClientInformation(await response.json());
 }
@@ -350,6 +362,7 @@ async function runFlow(
 				authorizationServerMetadata:
 					cached.authorizationServerMetadata ??
 					(await discoverAuthorizationServerMetadata(cached.authorizationServerUrl, {
+						serverUrl: options.serverUrl,
 						fetch: options.fetch,
 						skipIssuerValidation: options.skipIssuerValidation,
 						signal: options.signal,
@@ -401,6 +414,8 @@ async function runFlow(
 		}
 		if (!provider.saveClientInformation) throw new Error("OAuth client information cannot be persisted");
 		client = await registerClient(discovered.authorizationServerUrl, {
+			serverUrl: options.serverUrl,
+			approvedRegistrationEndpoint: options.approvedRegistrationEndpoint,
 			metadata,
 			clientMetadata: provider.clientMetadata,
 			scope,
@@ -410,6 +425,7 @@ async function runFlow(
 		await provider.saveClientInformation(client);
 	}
 	const tokenOptions: TokenRequestOptions = {
+		serverUrl: options.serverUrl,
 		metadata,
 		clientInformation: client,
 		resource,
@@ -446,7 +462,12 @@ async function runFlow(
 			await provider.saveTokens(withScope(tokens, existing.scope));
 			return "AUTHORIZED";
 		} catch (error) {
-			if (options.signal?.aborted || error instanceof OAuthInsecureEndpointError) throw error;
+			if (
+				options.signal?.aborted ||
+				error instanceof OAuthInsecureEndpointError ||
+				error instanceof OAuthDestinationError
+			)
+				throw error;
 			if (error instanceof OAuthError && error.code !== "server_error") throw error;
 		}
 	}
@@ -460,6 +481,8 @@ async function runFlow(
 		state,
 		resource,
 	});
+	// Check the initial browser destination before handing off to the caller. The browser owns its connection.
+	await oauthLookup(authorization.authorizationUrl, options.serverUrl, oauthDeadline(options.signal));
 	await provider.saveCodeVerifier(authorization.codeVerifier);
 	await provider.redirectToAuthorization(authorization.authorizationUrl);
 	return "REDIRECT";

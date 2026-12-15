@@ -16,6 +16,8 @@ export interface ResolveProjectTrustedOptions {
 	cwd: string;
 	trustStore: ProjectTrustStore;
 	trustOverride?: boolean;
+	/** Resources were detected before the pre-trust extension pass. Never infer consent from their disappearance. */
+	requireDecision?: boolean;
 	defaultProjectTrust?: DefaultProjectTrust;
 	extensionsResult?: LoadExtensionsResult;
 	projectTrustContext: ProjectTrustContext;
@@ -49,7 +51,7 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
 	if (options.trustOverride !== undefined) {
 		return options.trustOverride;
 	}
-	if (!hasTrustRequiringProjectResources(options.cwd)) {
+	if (!options.requireDecision && !hasTrustRequiringProjectResources(options.cwd)) {
 		return options.trustStore.get(options.cwd) ?? true;
 	}
 

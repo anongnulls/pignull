@@ -294,6 +294,11 @@
           ],
           "description": "Without clientId, \"auto\" (default) and \"dcr\" use dynamic client registration. The \"cimd\" mode is unavailable."
         },
+        "approvedRegistrationEndpoint": {
+          "type": "string",
+          "pattern": "^https://\\S",
+          "description": "Exact public HTTPS URL approved for registration outside the OAuth issuer origin."
+        },
         "authServerMetadataUrl": {
           "type": "string",
           "pattern": "^(https://\\S|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])([:/]|$))",

@@ -177,7 +177,9 @@ The client finds the authorization server through the server's protected resourc
 }
 ```
 
-The client uses that document instead of discovery and trusts it as configured, so only point it at a document you trust. The URL must use HTTPS, except on `localhost`, `127.0.0.1`, or `[::1]`.
+The client uses that document instead of discovery and trusts it as configured, so only point it at a document you trust. OAuth discovery, registration and token requests require public HTTPS destinations and reject redirects. A local MCP server configured on `localhost`, `127.0.0.1` or `[::1]` can serve its own OAuth requests on the same origin, including over HTTP. This restriction does not affect loopback callbacks.
+
+Dynamic registration uses the issuer origin. If your provider hosts registration separately, verify its exact endpoint before setting `oauth.approvedRegistrationEndpoint` to that public HTTPS URL. The advertised URL must match the configured exception exactly, including path and query.
 
 ### Send a provider token instead of OAuth
 

@@ -264,7 +264,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 	/** Prepare one line and note its row in `kittyRows` if it may hold a Kitty image. */
 	private prepareLine(line: string, row: number, kittyRows: Set<number>): string {
-		if (!isImageLine(line)) return this.prepareTextLine(line);
+		line = this.prepareTextLine(line);
 		if (line.includes(KITTY_SEQUENCE_PREFIX)) kittyRows.add(row);
 		return line;
 	}

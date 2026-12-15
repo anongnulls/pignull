@@ -109,6 +109,12 @@ export const mcpOAuthProperties = {
 			{ description: "How the application identifies itself without clientId." },
 		),
 	),
+	approvedRegistrationEndpoint: opt(
+		str({
+			pattern: "^https://\\S",
+			description: "Exact public HTTPS URL approved for registration outside the OAuth issuer origin.",
+		}),
+	),
 	authServerMetadataUrl: opt(
 		str({
 			pattern: `^(https://\\S|http://${LOOPBACK_URL}([:/]|$))`,

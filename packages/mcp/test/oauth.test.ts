@@ -422,6 +422,7 @@ describe("MCP OAuth", () => {
 		});
 		const register = (redirect_uris: string[], application_type?: string) =>
 			registerClient(origin, {
+				serverUrl: origin,
 				clientMetadata: { redirect_uris, ...(application_type ? { application_type } : {}) },
 			});
 		await register(["http://127.0.0.1:1234/callback"]);
@@ -450,7 +451,9 @@ describe("MCP OAuth", () => {
 			response.statusCode = 404;
 			response.end();
 		});
-		await expect(discoverAuthorizationServerMetadata(origin)).rejects.toBeInstanceOf(OAuthIssuerMismatchError);
+		await expect(discoverAuthorizationServerMetadata(origin, { serverUrl: origin })).rejects.toBeInstanceOf(
+			OAuthIssuerMismatchError,
+		);
 	});
 
 	it("rejects non-HTTP authorization endpoints, which the platform URL handler would launch", async () => {
@@ -469,7 +472,9 @@ describe("MCP OAuth", () => {
 		});
 		for (const value of endpoints) {
 			endpoint = value;
-			await expect(discoverAuthorizationServerMetadata(origin)).rejects.toThrow("Invalid authorization endpoint");
+			await expect(discoverAuthorizationServerMetadata(origin, { serverUrl: origin })).rejects.toThrow(
+				"Invalid authorization endpoint",
+			);
 			const metadata = {
 				issuer: origin,
 				authorization_endpoint: value,

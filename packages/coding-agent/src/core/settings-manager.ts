@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
-import { normalizePath, resolvePath } from "../utils/paths.ts";
+import { canonicalizePath, normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
@@ -162,6 +162,7 @@ function parseTimeoutSetting(value: unknown, settingName: string): number | unde
 export type SettingsScope = "global" | "project";
 
 export interface SettingsManagerCreateOptions {
+	/** Allow project settings and executable resources only after a trust decision. Defaults to false. */
 	projectTrusted?: boolean;
 }
 
@@ -294,7 +295,7 @@ export class SettingsManager {
 		globalLoadError: Error | null = null,
 		projectLoadError: Error | null = null,
 		initialErrors: SettingsError[] = [],
-		projectTrusted = true,
+		projectTrusted = false,
 		settingsPaths: SettingsPaths = {},
 	) {
 		this.storage = storage;
@@ -316,7 +317,7 @@ export class SettingsManager {
 	): SettingsManager {
 		const resolvedCwd = resolvePath(cwd);
 		const resolvedAgentDir = resolvePath(agentDir);
-		const storage = new FileSettingsStorage(resolvedCwd, resolvedAgentDir);
+		const storage = new FileSettingsStorage(canonicalizePath(resolvedCwd), resolvedAgentDir);
 		return SettingsManager.fromStorageWithPaths(storage, options, {
 			global: join(resolvedAgentDir, "settings.json"),
 			project: join(resolvedCwd, CONFIG_DIR_NAME, "settings.json"),
@@ -334,7 +335,7 @@ export class SettingsManager {
 		options: SettingsManagerCreateOptions,
 		settingsPaths: SettingsPaths = {},
 	): SettingsManager {
-		const projectTrusted = options.projectTrusted ?? true;
+		const projectTrusted = options.projectTrusted ?? false;
 		const globalLoad = SettingsManager.tryLoadFromStorage(storage, "global");
 		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", projectTrusted);
 		const initialErrors: SettingsError[] = [];
@@ -365,7 +366,7 @@ export class SettingsManager {
 		return SettingsManager.fromStorage(storage, options);
 	}
 
-	private static loadFromStorage(storage: SettingsStorage, scope: SettingsScope, projectTrusted = true): Settings {
+	private static loadFromStorage(storage: SettingsStorage, scope: SettingsScope, projectTrusted = false): Settings {
 		if (scope === "project" && !projectTrusted) {
 			return {};
 		}
@@ -386,7 +387,7 @@ export class SettingsManager {
 	private static tryLoadFromStorage(
 		storage: SettingsStorage,
 		scope: SettingsScope,
-		projectTrusted = true,
+		projectTrusted = false,
 	): { settings: Settings; error: Error | null } {
 		try {
 			return { settings: SettingsManager.loadFromStorage(storage, scope, projectTrusted), error: null };

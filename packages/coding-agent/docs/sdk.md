@@ -101,6 +101,10 @@ Use `agent_settled` when the host needs to know that the agent has finished all 
 
 Without overrides, the factory creates a `ModelRuntime`, file-backed `SettingsManager`, persistent `SessionManager`, `DefaultResourceLoader`, and the configured default tools.
 
+Project settings, extensions, packages, skills, prompts, and themes are disabled by default in `createAgentSession`, `createAgentSessionServices`, and `DefaultResourceLoader`. Reloading preserves this restriction. Global resources and explicitly supplied extensions can still run. Context files such as `AGENTS.md` are separate from project trust.
+
+After the host has confirmed trust for a workspace, supply `SettingsManager.create(cwd, agentDir, { projectTrusted: true })` as `settingsManager`. Use the same manager for a custom loader and its session. Create a fresh manager when switching workspaces. A custom `ResourceLoader` is responsible for enforcing its own trust policy.
+
 Each boundary can be supplied explicitly:
 
 - `modelRuntime`, `model`, `thinkingLevel`, and `scopedModels` control model access and selection.
