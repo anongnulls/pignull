@@ -59,7 +59,8 @@ export interface OAuthClientProvider {
 	 * `undefined` when the authorization server has none; check `client_id_metadata_document_supported`.
 	 */
 	clientMetadataDocument?(metadata: AuthorizationServerMetadata | undefined): OAuthClientMetadataDocument | undefined;
-	state?(): string | Promise<string>;
+	/** Create state only if the expected grant and pending authorization still match. */
+	state?(expected?: McpOAuthState): string | Promise<string>;
 	/** Atomically load each grant or verifier together with the discovery that issued it. */
 	credentialSnapshot(): McpOAuthState | Promise<McpOAuthState>;
 	clientInformation(
@@ -85,6 +86,7 @@ export interface OAuthClientProvider {
 		discovery: OAuthDiscoveryState,
 		state?: string,
 		registration?: OAuthClientInformationMixed,
+		expected?: McpOAuthState,
 	): void | Promise<void>;
 	codeVerifier(): string | Promise<string>;
 	addClientAuthentication?: AddClientAuthentication;
@@ -100,7 +102,7 @@ export interface OAuthClientProvider {
 export interface OAuthFlowOptions {
 	serverUrl: string | URL;
 	authorizationCode?: string;
-	/** State of the pending authorization whose code is being exchanged. */
+	/** The state reserved for a browser fallback or the pending authorization whose code is being exchanged. */
 	authorizationState?: string;
 	/** `iss` parameter of the authorization response that delivered `authorizationCode` (RFC 9207). */
 	iss?: string;
@@ -386,6 +388,26 @@ export function matchesSettings(
 	);
 }
 
+/** A migrated access-only credential may finish its lifetime under default metadata settings. */
+export function usableAccessToken(
+	state: McpOAuthState,
+	policy: Pick<OAuthFlowOptions, "authorizationServerMetadataUrl" | "protectedResourceMetadataUrl">,
+): string | undefined {
+	if (!state.tokens) return undefined;
+	if (state.tokenDiscovery) {
+		if (!matchesSettings(state.tokenDiscovery, policy)) return undefined;
+	} else if (
+		policy.authorizationServerMetadataUrl ||
+		policy.protectedResourceMetadataUrl ||
+		state.tokens.refresh_token
+	) {
+		return undefined;
+	}
+	if (!state.tokens.refresh_token && state.tokensExpireAt !== undefined && state.tokensExpireAt <= Date.now())
+		return undefined;
+	return state.tokens.access_token;
+}
+
 async function newDiscovery(options: OAuthFlowOptions): Promise<OAuthDiscoveryState> {
 	const metadataUrl = options.authorizationServerMetadataUrl && secureEndpoint(options.authorizationServerMetadataUrl);
 	const discovered = await discoverOAuthServerInfo(options.serverUrl, {
@@ -429,6 +451,12 @@ async function runFlow(
 ): Promise<OAuthFlowResult> {
 	const configured = options.authorizationServerMetadataUrl || options.protectedResourceMetadataUrl;
 	const snapshot = await readCredentials(provider, options.serverUrl);
+	if (
+		!options.authorizationCode &&
+		options.authorizationState !== undefined &&
+		options.authorizationState !== snapshot.oauthState
+	)
+		throw new Error("OAuth sign-in superseded by a credential change");
 	const cached = snapshot.discovery;
 	let existing = options.skipRefresh || options.authorizationCode ? undefined : snapshot.tokens;
 	if (options.refreshOnly && !existing?.refresh_token) return "REDIRECT";
@@ -557,7 +585,7 @@ async function runFlow(
 		}
 	}
 	if (options.refreshOnly) return "REDIRECT";
-	const state = await provider.state?.();
+	const state = await provider.state?.(snapshot);
 	const authorization = await startAuthorization(discovered.authorizationServerUrl, {
 		metadata,
 		clientInformation: client,
@@ -568,7 +596,7 @@ async function runFlow(
 	});
 	// Check the initial browser destination before handing off to the caller. The browser owns its connection.
 	await oauthLookup(authorization.authorizationUrl, options.serverUrl, oauthDeadline(options.signal));
-	await provider.saveCodeVerifier(authorization.codeVerifier, discovered, state, registration);
+	await provider.saveCodeVerifier(authorization.codeVerifier, discovered, state, registration, snapshot);
 	const saved = await readCredentials(provider, options.serverUrl);
 	if (
 		saved.codeVerifier !== authorization.codeVerifier ||
@@ -609,7 +637,7 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
 		if (rejectedClient || error.code === "invalid_grant") {
 			await provider.invalidateCredentials?.(rejectedClient ? "grant" : "tokens", expected);
 			const current = await readCredentials(provider, options.serverUrl);
-			if (current.tokens && current.grantId !== expected.grantId) return refreshResult(current, options);
+			if (current.grantId !== expected.grantId) return refreshResult(current, options);
 			return runFlow(provider, options);
 		}
 		throw error;
@@ -633,14 +661,13 @@ export function adaptOAuthProvider(
 	return {
 		token: async () => {
 			const snapshot = await readCredentials(provider);
-			if (snapshot.tokenDiscovery && !matchesSettings(snapshot.tokenDiscovery, options)) return undefined;
-			return snapshot.tokens?.access_token;
+			return usableAccessToken(snapshot, options);
 		},
 		onUnauthorized: async (context: UnauthorizedContext) => {
 			const challenge = parseWwwAuthenticate(context.response.headers.get("www-authenticate"));
 			const insufficientScope = challenge.error === "insufficient_scope";
 			inFlight ??= readCredentials(provider, context.serverUrl)
-				.then((snapshot) => {
+				.then(async (snapshot) => {
 					const policy = {
 						serverUrl: context.serverUrl,
 						approvedRegistrationEndpoint: options.approvedRegistrationEndpoint,
@@ -649,9 +676,11 @@ export function adaptOAuthProvider(
 					};
 					if (snapshot.tokenDiscovery && !matchesSettings(snapshot.tokenDiscovery, policy))
 						throw new Error("Pass the same metadata URLs to adaptOAuthProvider and authorizeMcp");
-					const current = snapshot.tokens?.access_token;
+					const current = usableAccessToken(snapshot, policy);
 					if (!insufficientScope && context.token !== undefined && current && current !== context.token)
 						return "AUTHORIZED";
+					if (!insufficientScope && current && current === context.token && !snapshot.tokenDiscovery)
+						await provider.invalidateCredentials?.("tokens", snapshot);
 					return authorizeMcp(provider, {
 						...policy,
 						resourceMetadataUrl: challenge.resourceMetadataUrl,

@@ -367,7 +367,10 @@ describe("MCP OAuth", () => {
 			store,
 			onRedirect: () => {},
 		});
-		await provider.saveTokens({ access_token: "a1", refresh_token: "r1", token_type: "Bearer" });
+		await provider.saveTokens(
+			{ access_token: "a1", refresh_token: "r1", token_type: "Bearer" },
+			{ authorizationServerUrl: origin },
+		);
 		const auth = adaptOAuthProvider(provider);
 		const unauthorized = () => ({
 			response: new Response(null, { status: 401, headers: { "www-authenticate": "Bearer" } }),

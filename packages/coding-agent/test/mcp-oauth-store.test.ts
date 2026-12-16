@@ -15,6 +15,14 @@ function storedKeys(backend: InMemoryAuthStorageBackend): string[] {
 	return Object.keys(JSON.parse(backend.withLock((current) => ({ result: current ?? "{}" }))));
 }
 
+function interceptPromotion(fn: typeof fs.renameSync) {
+	const rename = fs.renameSync;
+	return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+		if (String(to).endsWith(".recovery")) return rename(from, to);
+		return fn(from, to);
+	});
+}
+
 describe("MCP OAuth credential store", () => {
 	// https://github.com/earendil-works/pi/issues/10252
 	it("keeps separate credentials for servers sharing a SERVER_URL", async () => {
@@ -109,6 +117,41 @@ describe("MCP OAuth credential store", () => {
 		expect(storedKeys(backend)).toEqual([]);
 	});
 
+	it("retains the active grant when preparation by a previous named client is cancelled", async () => {
+		const backend = new InMemoryAuthStorageBackend();
+		const credentials = new McpOAuthCredentialStore(backend);
+		const store = credentials.forServer("work", SERVER_URL);
+		const key = `mcp__work|${SERVER_URL}`;
+		const grant = {
+			...state("active"),
+			grantId: "active",
+			tokens: { ...state("active").tokens, refresh_token: "bound" },
+		};
+		await store.save(grant);
+		backend.withLock((current) => {
+			const states = JSON.parse(current!);
+			states[key] = {
+				...states[key],
+				oauthState: "pending",
+				codeVerifier: "pending",
+				clientInformation: { client_id: "pending" },
+			};
+			return { result: undefined, next: JSON.stringify(states) };
+		});
+		expect(credentials.tokens("work", SERVER_URL)).toEqual(grant.tokens);
+		expect(await store.load()).toEqual(grant);
+		await store.update!((current) => {
+			expect(current).toEqual(grant);
+			return undefined;
+		});
+		backend.withLock((current) => {
+			const states = JSON.parse(current!);
+			states[key] = { ...states[key], ...state("completed") };
+			return { result: undefined, next: JSON.stringify(states) };
+		});
+		expect(await store.load()).toEqual(state("completed"));
+	});
+
 	it("honors sign-out by a previous named client", async () => {
 		const key = `mcp__work|${SERVER_URL}`;
 		const backend = new InMemoryAuthStorageBackend();
@@ -196,6 +239,53 @@ describe("MCP OAuth credential store", () => {
 		}
 	});
 
+	it("initializes MCP credentials atomically on filesystems without hard links", async () => {
+		const home = mkdtempSync(join(tmpdir(), "mcp-init-"));
+		const dir = join(home, "agent");
+		try {
+			vi.stubEnv("PIGNULL_HOME", home);
+			vi.spyOn(fs, "linkSync").mockImplementation(() => {
+				throw Object.assign(new Error("unsupported"), { code: "ENOTSUP" });
+			});
+			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
+			expect(await store.load()).toBeUndefined();
+			expect(readFileSync(join(dir, "mcp-auth.json"), "utf8")).toBe("{}");
+			await store.save(state("active"));
+			expect(await store.load()).toEqual(state("active"));
+			expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps the live store usable after a partial recovery write", async () => {
+		const home = mkdtempSync(join(tmpdir(), "mcp-recovery-"));
+		const dir = join(home, "agent");
+		try {
+			vi.stubEnv("PIGNULL_HOME", home);
+			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
+			await store.save(state("active"));
+			const write = fs.writeFileSync;
+			const interrupted = vi.spyOn(fs, "writeFileSync").mockImplementation((path, value, options) => {
+				if (String(path).endsWith(".sha256")) return write(path, value, options);
+				write(path, "{", options);
+				throw new Error("storage full");
+			});
+			await expect(async () => store.save(state("replacement"))).rejects.toThrow("storage full");
+			interrupted.mockRestore();
+			expect(await store.load()).toEqual(state("active"));
+			expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
+			await store.save(state("replacement"));
+			expect(await store.load()).toEqual(state("replacement"));
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps a verified recovery copy across replacement and preserves unrelated accounts", async () => {
 		const home = mkdtempSync(join(tmpdir(), "mcp-migration-"));
 		const dir = join(home, "agent");
@@ -206,7 +296,7 @@ describe("MCP OAuth credential store", () => {
 			mkdirSync(dir);
 			writeFileSync(path, original, { mode: 0o600 });
 			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
-			const rename = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+			const rename = interceptPromotion(() => {
 				expect(readFileSync(path, "utf8")).toBe(original);
 				expect(readFileSync(`${path}.recovery`, "utf8")).toBe(original);
 				if (process.platform !== "win32") expect(statSync(`${path}.recovery`).mode & 0o777).toBe(0o600);
@@ -217,7 +307,7 @@ describe("MCP OAuth credential store", () => {
 			expect(readFileSync(path, "utf8")).toBe(original);
 			// A damaged replacement must leave the previous verified file available for recovery.
 			const replace = fs.renameSync;
-			const damaged = vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			const damaged = interceptPromotion((from, to) => {
 				replace(from, to);
 				writeFileSync(to, "{");
 			});
@@ -248,7 +338,7 @@ describe("MCP OAuth credential store", () => {
 			vi.stubEnv("PIGNULL_HOME", home);
 			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
 			const replace = fs.renameSync;
-			const interrupted = vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			const interrupted = interceptPromotion((from, to) => {
 				replace(from, to);
 				throw new Error("interrupted verification");
 			});
@@ -257,6 +347,35 @@ describe("MCP OAuth credential store", () => {
 			expect(readdirSync(dir)).toContain("mcp-auth.json.recovery");
 			expect(await new McpOAuthCredentialStore().forServer("work", SERVER_URL).load()).toEqual(state("accepted"));
 			expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("preserves a previous client's logout and recovery files after an interrupted promotion", async () => {
+		const home = mkdtempSync(join(tmpdir(), "mcp-sign-out-"));
+		const path = join(home, "agent", "mcp-auth.json");
+		try {
+			vi.stubEnv("PIGNULL_HOME", home);
+			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
+			await store.save(state("active"));
+			const replace = fs.renameSync;
+			const interrupted = interceptPromotion((from, to) => {
+				replace(from, to);
+				throw new Error("interrupted verification");
+			});
+			await expect(async () => store.save(state("replacement"))).rejects.toThrow("interrupted verification");
+			interrupted.mockRestore();
+			const recovery = readFileSync(`${path}.recovery`, "utf8");
+			const states = JSON.parse(readFileSync(path, "utf8"));
+			delete states[`mcp__work|${SERVER_URL}`];
+			const signedOut = JSON.stringify(states);
+			writeFileSync(path, signedOut);
+			await expect(async () => store.load()).rejects.toThrow("Cannot verify");
+			expect(readFileSync(path, "utf8")).toBe(signedOut);
+			expect(readFileSync(`${path}.recovery`, "utf8")).toBe(recovery);
 		} finally {
 			vi.restoreAllMocks();
 			vi.unstubAllEnvs();

@@ -561,7 +561,14 @@ describe("MCP OAuth destination policy", () => {
 		const state = { serverUrl, tokens, tokenDiscovery: discovery, grantId: "first" };
 		await store.save(state);
 		const settings = vi.fn(() => ({ clientId: client.client_id }));
-		const provider = createMcpAuthProvider({ serverUrl, store, clientName: "test", settings, onChallenge: vi.fn() });
+		const provider = createMcpAuthProvider({
+			serverUrl,
+			store,
+			clientName: "test",
+			settings,
+			metadataSettings: () => ({}),
+			onChallenge: vi.fn(),
+		});
 		expect(await provider.token()).toBe("current");
 		expect(settings).not.toHaveBeenCalled();
 		await store.save({ ...state, tokensExpireAt: 0 });
@@ -622,6 +629,169 @@ describe("MCP OAuth destination policy", () => {
 		expect(await provider.clientInformation()).toEqual(client);
 		if (change === "new verifier") expect(await provider.codeVerifier()).toBe("new");
 		else expect(await provider.tokens()).toEqual(tokens);
+	});
+
+	it.each(["no discovery", "cached discovery"])(
+		"requires an explicit issuer for SDK imports with %s",
+		async (mode) => {
+			const provider = new McpOAuthProvider({
+				serverUrl,
+				clientMetadata,
+				clientId: "test",
+				clientSecret: "fixture",
+				redirectUrl: clientMetadata.redirect_uris[0],
+				onRedirect: vi.fn(),
+			});
+			const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+			const tokens = { access_token: "access", refresh_token: "refresh", token_type: "Bearer" };
+			const fetch = vi.fn().mockResolvedValueOnce(Response.json(tokens));
+			if (mode === "cached discovery") await provider.saveDiscoveryState(discovery);
+			await provider.saveTokens(tokens);
+			await expect(authorizeMcp(provider, { serverUrl, fetch, refreshOnly: true })).resolves.toBe("REDIRECT");
+			expect((await provider.credentialSnapshot()).tokenDiscovery).toBeUndefined();
+			expect(fetch).not.toHaveBeenCalled();
+			await provider.saveClientInformation(client, discovery);
+			await provider.saveTokens(tokens, discovery);
+			fetch.mockReset().mockResolvedValueOnce(Response.json(tokens));
+			await expect(authorizeMcp(provider, { serverUrl, fetch, refreshOnly: true })).resolves.toBe("AUTHORIZED");
+			expect(fetch.mock.calls[0][0].href).toBe(metadata.token_endpoint);
+		},
+	);
+
+	it.each(["before state", "before verifier", "changed grant", "unchanged"])(
+		"checks a failed refresh at browser fallback (%s)",
+		async (mode) => {
+			const store = new MemoryOAuthStateStore();
+			const { provider, onRedirect } = flow(undefined, store);
+			const other = flow(undefined, store).provider;
+			const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+			const tokens = { access_token: "current", refresh_token: "refresh", token_type: "Bearer" };
+			await provider.saveClientInformation(client, discovery);
+			await provider.saveTokens(tokens, discovery);
+			const state = provider.state.bind(provider);
+			vi.spyOn(provider, "state").mockImplementation(async (...args) => {
+				if (mode === "before state") await other.invalidateCredentials("all");
+				const result = await state(...args);
+				if (mode === "before verifier") await other.invalidateCredentials("all");
+				if (mode === "changed grant") await other.saveTokens(tokens, discovery);
+				return result;
+			});
+			const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: "server_error" }, { status: 500 }));
+			const operation = authorizeMcp(provider, { serverUrl, fetch });
+			if (mode === "unchanged") {
+				await expect(operation).resolves.toBe("REDIRECT");
+				expect(onRedirect).toHaveBeenCalledOnce();
+			} else {
+				await expect(operation).rejects.toThrow(/changed|superseded/);
+				expect(onRedirect).not.toHaveBeenCalled();
+				expect(store.load()?.codeVerifier).toBeUndefined();
+				if (mode !== "changed grant") expect(store.load()).toEqual({ serverUrl });
+			}
+		},
+	);
+
+	it("does not restart sign-in after a sign-out during the two-part refresh", async () => {
+		const store = memoryStore();
+		const other = new McpOAuthProvider({
+			serverUrl,
+			store,
+			clientMetadata,
+			redirectUrl: clientMetadata.redirect_uris[0],
+			onRedirect: vi.fn(),
+		});
+		const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+		await other.saveTokens({ access_token: "access", refresh_token: "refresh", token_type: "Bearer" }, discovery);
+		const fetch = vi.fn().mockImplementationOnce(async () => {
+			await other.invalidateCredentials("all");
+			return Response.json({ error: "server_error" }, { status: 500 });
+		});
+		vi.stubGlobal("fetch", fetch);
+		try {
+			await expect(
+				startMcpSignIn({
+					serverUrl,
+					store,
+					clientName: "test",
+					settings: { clientId: "test" },
+					redirectUrl: clientMetadata.redirect_uris[0],
+				}),
+			).rejects.toThrow("superseded");
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(await store.load()).toEqual({ serverUrl });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it.each(["issuer", "resource", "expired", "legacy"])(
+		"checks metadata settings on the first token read (%s)",
+		async (mode) => {
+			const store = memoryStore();
+			const first = new URL("https://config.example/first");
+			const second = new URL("https://config.example/second");
+			const tokenDiscovery =
+				mode === "legacy"
+					? undefined
+					: {
+							authorizationServerUrl: issuer,
+							authorizationServerMetadataUrl: mode !== "resource" ? first.href : undefined,
+							protectedResourceMetadataUrl: mode === "resource" ? first.href : undefined,
+						};
+			const tokens = { access_token: "access", token_type: "Bearer" };
+			const state = { serverUrl, tokens, tokenDiscovery, tokensExpireAt: mode === "expired" ? 0 : undefined };
+			await store.save(state);
+			let configured: URL | undefined = second;
+			const settings = vi.fn(() => {
+				throw new Error("unexpected secret resolution");
+			});
+			const provider = createMcpAuthProvider({
+				serverUrl,
+				store,
+				clientName: "test",
+				settings,
+				onChallenge: vi.fn(),
+				metadataSettings: () =>
+					mode === "resource"
+						? { protectedResourceMetadataUrl: configured }
+						: { authServerMetadataUrl: configured },
+			});
+			expect(await provider.token()).toBeUndefined();
+			configured = mode === "legacy" ? undefined : first;
+			expect(await provider.token()).toBe(mode === "expired" ? undefined : "access");
+			await store.save({ ...state, tokensExpireAt: 0 });
+			expect(await provider.token()).toBeUndefined();
+			expect(settings).not.toHaveBeenCalled();
+		},
+	);
+
+	it("retires a rejected legacy token without resolving secrets or attempting refresh", async () => {
+		const store = memoryStore();
+		await store.save({ serverUrl, tokens: { access_token: "legacy", token_type: "Bearer" } });
+		const settings = vi.fn(() => {
+			throw new Error("unexpected secret resolution");
+		});
+		const provider = createMcpAuthProvider({
+			serverUrl,
+			store,
+			clientName: "test",
+			settings,
+			metadataSettings: () => ({}),
+			onChallenge: vi.fn(),
+		});
+		const fetch = vi.fn();
+		expect(await provider.token()).toBe("legacy");
+		await expect(
+			provider.onUnauthorized?.({
+				response: new Response(null, { status: 401 }),
+				serverUrl: new URL(serverUrl),
+				token: "legacy",
+				fetch,
+			}),
+		).rejects.toBeInstanceOf(McpOAuthAuthorizationRequiredError);
+		expect(await provider.token()).toBeUndefined();
+		expect((await store.load())?.tokens).toBeUndefined();
+		expect(fetch).not.toHaveBeenCalled();
+		expect(settings).not.toHaveBeenCalled();
 	});
 
 	it("requires fresh authorization for legacy state without a bound token service", async () => {

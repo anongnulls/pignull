@@ -126,11 +126,19 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		this.onRedirect = options.onRedirect;
 	}
 
-	async state(): Promise<string> {
-		const existing = (await this.load()).oauthState;
-		if (existing) return existing;
-		const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
-		await this.update((value) => ({ ...value, oauthState: state }));
+	async state(expected?: McpOAuthState): Promise<string> {
+		let state = "";
+		await this.update((value) => {
+			if (
+				expected &&
+				(!sameGrant(value, expected) ||
+					value.oauthState !== expected.oauthState ||
+					value.codeVerifier !== expected.codeVerifier)
+			)
+				throw new Error("OAuth authorization superseded by a credential change");
+			state = value.oauthState ?? Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+			return value.oauthState ? undefined : { ...value, oauthState: state };
+		});
 		return state;
 	}
 
@@ -175,12 +183,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
 			if (refreshing && !sameGrant(value, refreshing)) return undefined;
 			const next: McpOAuthState = {
 				...value,
-				tokens,
+				tokens: { ...tokens },
 				grantId: crypto.randomUUID(),
-				// Explicit SDK imports without discovery are limited to the configured server's /token.
-				tokenDiscovery: discovery ??
-					value.discovery ?? { authorizationServerUrl: new URL("/", this.serverUrl).href },
+				// Neither the resource URL nor the discovery cache proves who issued an imported grant.
+				tokenDiscovery: discovery,
 			};
+			if (!discovery) delete next.tokens?.refresh_token;
 			if (verifier !== undefined) {
 				if (value.codeVerifier !== verifier) throw new Error("OAuth sign-in changed during exchange");
 				if (value.pendingClientInformation) {
@@ -209,8 +217,11 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		discovery?: OAuthDiscoveryState,
 		state?: string,
 		registration?: OAuthClientInformationMixed,
+		expected?: McpOAuthState,
 	): Promise<void> {
 		await this.update((value) => {
+			if (expected && (!sameGrant(value, expected) || value.codeVerifier !== expected.codeVerifier))
+				throw new Error("OAuth authorization superseded by a credential change");
 			if (state !== undefined && value.oauthState !== state)
 				throw new Error("OAuth sign-in changed during authorization");
 			const next: McpOAuthState = {
@@ -250,7 +261,8 @@ export class McpOAuthProvider implements OAuthClientProvider {
 			}
 			if (kind === "all" || kind === "grant" || kind === "tokens") {
 				delete next.tokens;
-				delete next.grantId;
+				// A rejected refresh can proceed to a browser step for this generation. Sign-out clears it.
+				if (!expected || kind === "all") delete next.grantId;
 				delete next.tokenDiscovery;
 				delete next.tokensExpireAt;
 			}

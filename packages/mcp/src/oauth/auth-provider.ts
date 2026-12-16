@@ -15,7 +15,7 @@ import {
 } from "./client-settings.ts";
 import { parseWwwAuthenticate } from "./discovery.ts";
 import { McpOAuthAuthorizationRequiredError } from "./errors.ts";
-import { authorizeMcp, matchesSettings, type OAuthFlowResult } from "./flow.ts";
+import { authorizeMcp, type OAuthFlowResult, usableAccessToken } from "./flow.ts";
 import type { McpOAuthState } from "./provider.ts";
 import type { OAuthChallenge } from "./types.ts";
 
@@ -33,8 +33,8 @@ const REFRESH_SKEW_MS = 30_000;
  * to expire or after a 401. Throws `McpOAuthAuthorizationRequiredError` when the user has to sign in,
  * including when the server asks for more scope (`insufficient_scope`). `onChallenge` receives the
  * server's `WWW-Authenticate` challenge so sign-in can use its resource metadata URL and scope.
- * `settings` is only called when a refresh is needed, so a secret that fails to resolve fails the
- * refresh instead of the whole connection setup.
+ * If `settings` resolves a client secret, supply `metadataSettings` to read the two metadata URLs
+ * separately. This keeps secret resolution confined to refresh.
  *
  * Many servers rotate refresh tokens, so two refreshes with the same refresh token lose the grant.
  * Requests in this process share one refresh, and other processes are kept out by the store's
@@ -44,6 +44,8 @@ const REFRESH_SKEW_MS = 30_000;
 export function createMcpAuthProvider(
 	options: Omit<McpOAuthClientOptions, "settings"> & {
 		settings: () => McpOAuthSettings;
+		/** Use this if settings() eagerly resolves secrets. Only metadata URLs are needed for access-token reads. */
+		metadataSettings?: () => Pick<McpOAuthSettings, "authServerMetadataUrl" | "protectedResourceMetadataUrl">;
 		onChallenge: (challenge: OAuthChallenge) => void;
 		/**
 		 * A redirect URI the application signs in with, such as its https callback route. Refreshing tokens
@@ -55,11 +57,10 @@ export function createMcpAuthProvider(
 ): McpAuthProvider {
 	const { store, redirectUrl } = options;
 	let refreshing: Promise<void> | undefined;
-	// Resolve settings only when refreshing. Keep just the metadata policy for subsequent token reads.
-	let policy: ReturnType<typeof metadataPolicy> | undefined;
+	const readMetadata = options.metadataSettings ?? options.settings;
 	const usableToken = (state: McpOAuthState | undefined) => {
-		if (policy && (!state?.tokenDiscovery || !matchesSettings(state.tokenDiscovery, policy))) return undefined;
-		return state?.tokens?.access_token;
+		if (!state?.tokens || state.serverUrl !== new URL(options.serverUrl).href) return undefined;
+		return usableAccessToken(state, metadataPolicy(readMetadata()));
 	};
 
 	/** Replace `staleToken`, the access token that expired or was rejected. */
@@ -67,12 +68,17 @@ export function createMcpAuthProvider(
 		refreshing ??= store
 			.withRefreshLock(async () => {
 				const state = await store.load();
-				if (!state?.tokens || (state.tokens.access_token === staleToken && !state.tokens.refresh_token))
-					throw new McpOAuthAuthorizationRequiredError();
-				const client = { ...options, settings: options.settings() };
-				policy = metadataPolicy(client.settings);
-				if (!usableToken(state)) throw new McpOAuthAuthorizationRequiredError();
+				if (!state?.tokens || !usableToken(state)) throw new McpOAuthAuthorizationRequiredError();
 				if (state.tokens.access_token !== staleToken) return;
+				if (!state.tokens.refresh_token) {
+					// Retire a rejected migrated access token without resolving a client secret.
+					if (!state.tokenDiscovery) {
+						const provider = createOAuthClientProvider({ ...options, settings: {} }, DEFAULT_REDIRECT_URL);
+						await provider.invalidateCredentials("tokens", state);
+					}
+					throw new McpOAuthAuthorizationRequiredError();
+				}
+				const client = { ...options, settings: options.settings() };
 				const result = await refreshStoredTokens(client, state, { fetch, challenge, redirectUrl });
 				if (result === "REDIRECT") throw new McpOAuthAuthorizationRequiredError();
 			})

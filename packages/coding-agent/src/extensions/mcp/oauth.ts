@@ -102,7 +102,9 @@ function fileBackend(path: string): Pick<AuthStorageBackend, "withLock"> {
 				if (fs.existsSync(checksum)) fs.unlinkSync(checksum);
 				if (next !== undefined) {
 					writeVerified(checksum, createHash("sha256").update(next).digest("hex"));
-					writeVerified(recovery, current);
+					// A partial recovery file would make the intact live store look like a failed replacement.
+					writeVerified(pending, current);
+					fs.renameSync(pending, recovery);
 					writeVerified(pending, next);
 					syncDirectory(target);
 					fs.renameSync(pending, target);
@@ -140,8 +142,11 @@ function isMarker(state: StoredStates[string] | undefined, url: string): boolean
 
 function readState(states: StoredStates, { key, named, url }: StoreKeys): McpOAuthState | undefined {
 	if (isMarker(states[named], url)) return states[key];
-	// A previous named client can replace a grant or sign out without touching other names.
-	if (states[named]) return migrateAccess(states[named], url);
+	// Earlier clients spread the marker into discovery and PKCE writes before browser approval.
+	// Keep the active grant until sign-in supplies tokens or sign-out removes the named entry.
+	const legacy = states[named];
+	if (legacy?.serverUrl === url && legacy.versioned === key && !("tokens" in legacy)) return states[key];
+	if (legacy) return migrateAccess(legacy, url);
 	if (states[key] || isMarker(states[url], url)) return undefined;
 	return states[url] && migrateAccess(states[url], url);
 }
@@ -258,6 +263,7 @@ export function createMcpAuthProvider(options: {
 	serverUrl: string;
 	store: McpOAuthServerStore;
 	settings: () => McpOAuthSettings;
+	metadataSettings?: () => Pick<McpOAuthSettings, "authServerMetadataUrl" | "protectedResourceMetadataUrl">;
 	onChallenge: (challenge: OAuthChallenge) => void;
 }): McpAuthProvider {
 	return createAuthProvider({ ...options, clientName: APP_NAME });
