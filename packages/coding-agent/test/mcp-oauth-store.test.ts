@@ -40,7 +40,40 @@ describe("MCP OAuth credential store", () => {
 		// Names differing only in `-` and `_` are the same server.
 		expect(store.tokens("my-work", SERVER_URL)?.access_token).toBe("legacy-token");
 		expect(await store.forServer("personal", SERVER_URL).load()).toBeUndefined();
-		expect(storedKeys(backend)).toEqual([`mcp__my_work|${SERVER_URL}`]);
+		expect(storedKeys(backend)).toEqual([`v2|mcp__my_work|${SERVER_URL}`]);
+	});
+
+	it.each([SERVER_URL, `mcp__work|${SERVER_URL}`])("isolates new grants from legacy readers of %s", async (key) => {
+		const backend = new InMemoryAuthStorageBackend();
+		const old = {
+			...state("old"),
+			tokens: { ...state("old").tokens, refresh_token: "unbound" },
+			discovery: { authorizationServerUrl: "https://first.example" },
+			clientInformation: { client_id: "old" },
+			codeVerifier: "pending",
+		};
+		backend.withLock(() => ({ result: undefined, next: JSON.stringify({ [key]: old }) }));
+		const credentials = new McpOAuthCredentialStore(backend);
+		const store = credentials.forServer("work", SERVER_URL);
+		expect(credentials.tokens("work", SERVER_URL)).toEqual(state("old").tokens);
+		expect(await store.load()).toEqual(state("old"));
+
+		const grant = {
+			...state("new"),
+			tokens: { ...state("new").tokens, refresh_token: "bound" },
+			tokenDiscovery: { authorizationServerUrl: "https://second.example" },
+			discovery: old.discovery,
+		};
+		await store.save(grant);
+		expect(storedKeys(backend)).toEqual([`v2|mcp__work|${SERVER_URL}`]);
+		// Downgraded clients can only write their own key. Upgrading again keeps the new grant.
+		backend.withLock((current) => ({
+			result: undefined,
+			next: JSON.stringify({ ...JSON.parse(current!), [key]: old }),
+		}));
+		expect(await store.load()).toEqual(grant);
+		expect(credentials.remove("work", SERVER_URL)).toBe(true);
+		expect(storedKeys(backend)).toEqual([]);
 	});
 
 	it("signs out of credentials stored by SERVER_URL", () => {

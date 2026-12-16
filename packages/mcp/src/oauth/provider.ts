@@ -19,10 +19,13 @@ export interface McpOAuthState {
 	discovery?: OAuthDiscoveryState;
 	/** The pending browser step, current grant and dynamically registered client can coexist. */
 	pendingDiscovery?: OAuthDiscoveryState;
+	/** Newly issued registration staged while a previous grant remains active. */
+	pendingClientInformation?: OAuthClientInformationMixed;
 	tokenDiscovery?: OAuthDiscoveryState;
 	clientDiscovery?: OAuthDiscoveryState;
 }
 
+/** Use a new storage key for bound credentials so earlier clients cannot read them. */
 export interface McpOAuthStateStore {
 	load(): McpOAuthState | undefined | Promise<McpOAuthState | undefined>;
 	save(state: McpOAuthState): void | Promise<void>;
@@ -141,8 +144,16 @@ export class McpOAuthProvider implements OAuthClientProvider {
 			};
 			if (verifier !== undefined) {
 				if (value.codeVerifier !== verifier) throw new Error("OAuth sign-in changed during exchange");
+				if (value.pendingClientInformation) {
+					next.clientInformation = value.pendingClientInformation;
+					next.clientDiscovery = value.pendingDiscovery;
+				} else if (value.clientDiscovery && discovery && !sameTokenService(value.clientDiscovery, discovery)) {
+					delete next.clientInformation;
+					delete next.clientDiscovery;
+				}
 				delete next.codeVerifier;
 				delete next.pendingDiscovery;
+				delete next.pendingClientInformation;
 			}
 			if (expiresAt === undefined) delete next.tokensExpireAt;
 			else next.tokensExpireAt = expiresAt;
@@ -154,11 +165,28 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		await this.onRedirect(url);
 	}
 
-	async saveCodeVerifier(verifier: string, discovery?: OAuthDiscoveryState, state?: string): Promise<void> {
+	async saveCodeVerifier(
+		verifier: string,
+		discovery?: OAuthDiscoveryState,
+		state?: string,
+		registration?: OAuthClientInformationMixed,
+	): Promise<void> {
 		await this.update((value) => {
 			if (state !== undefined && value.oauthState !== state)
 				throw new Error("OAuth sign-in changed during authorization");
-			return { ...value, codeVerifier: verifier, pendingDiscovery: discovery ?? value.discovery };
+			const next: McpOAuthState = {
+				...value,
+				codeVerifier: verifier,
+				pendingDiscovery: discovery ?? value.discovery,
+				pendingClientInformation: registration,
+			};
+			// A registration without a grant can be reused if the user restarts sign-in.
+			if (registration && !value.tokens) {
+				next.clientInformation = registration;
+				next.clientDiscovery = next.pendingDiscovery;
+				delete next.pendingClientInformation;
+			}
+			return next;
 		});
 	}
 
@@ -183,6 +211,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 			if (kind === "all" || kind === "verifier") {
 				delete next.codeVerifier;
 				delete next.pendingDiscovery;
+				delete next.pendingClientInformation;
 			}
 			if (kind === "all" || kind === "discovery") delete next.discovery;
 			if (kind === "all") delete next.oauthState;
@@ -204,10 +233,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
 	}
 
 	private async update(update: (state: McpOAuthState) => McpOAuthState): Promise<void> {
-		this.writes = this.writes.then(async () => {
+		const write = this.writes.then(async () => {
 			await this.store.save(update(this.own(await this.store.load())));
 		});
-		await this.writes;
+		// Reject this caller on failure, but let the next operation read the last committed state.
+		this.writes = write.catch(() => undefined);
+		await write;
 	}
 
 	/** Stored state for another server URL is ignored so credentials never leak across servers. */

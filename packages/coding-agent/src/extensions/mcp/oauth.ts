@@ -50,13 +50,18 @@ function serializeStates(states: StoredStates): string {
 	return `${JSON.stringify(states, null, 2)}\n`;
 }
 
-/**
- * Keys of a server's state: by name and URL, so servers sharing a URL keep separate accounts, and the
- * legacy key by URL alone, written by older versions.
- */
-function storeKeys(name: string, serverUrl: string): { key: string; legacyKey: string } {
-	const legacyKey = String(new URL(serverUrl));
-	return { key: `${mcpNamespace(name)}|${legacyKey}`, legacyKey };
+/** Old binaries look up both unversioned keys and cannot enforce grant bindings. */
+function storeKeys(name: string, serverUrl: string) {
+	const url = new URL(serverUrl).href;
+	const named = `${mcpNamespace(name)}|${url}`;
+	return { key: `v2|${named}`, named, url };
+}
+
+/** A legacy access token can finish its lifetime. Never infer ownership of refresh or client secrets. */
+function migrateAccess(state: McpOAuthState, url: string): McpOAuthState {
+	if (state.serverUrl !== url || !state.tokens) return { serverUrl: url };
+	const { access_token, token_type, scope } = state.tokens;
+	return { serverUrl: url, tokens: { access_token, token_type, scope }, tokensExpireAt: state.tokensExpireAt };
 }
 
 /** Per-server OAuth state (client registration, tokens, pending PKCE verifier) in `mcp-auth.json`. */
@@ -71,20 +76,24 @@ export class McpOAuthCredentialStore {
 	}
 
 	forServer(name: string, serverUrl: string): McpOAuthServerStore {
-		const { key, legacyKey } = storeKeys(name, serverUrl);
+		const { key, named, url } = storeKeys(name, serverUrl);
 		return {
 			// The first server to load legacy state takes it over; others with the same URL sign in again.
 			load: () =>
 				this.backend.withLock((current) => {
 					const states = parseStates(current);
-					if (states[key] || !states[legacyKey]) return { result: states[key] };
-					states[key] = states[legacyKey];
-					delete states[legacyKey];
+					const legacy = states[named] ?? states[url];
+					if (states[key] || !legacy) return { result: states[key] };
+					states[key] = migrateAccess(legacy, url);
+					delete states[named];
+					delete states[url];
 					return { result: states[key], next: serializeStates(states) };
 				}),
 			save: (state) =>
 				this.write((states) => {
 					states[key] = state;
+					delete states[named];
+					delete states[url];
 				}),
 			withRefreshLock: (fn) => this.withRefreshLock(key, fn),
 		};
@@ -127,19 +136,22 @@ export class McpOAuthCredentialStore {
 
 	/** The stored tokens of a server, for noticing sign-ins done by another process. Does not take over legacy state. */
 	tokens(name: string, serverUrl: string): McpOAuthState["tokens"] {
-		const { key, legacyKey } = storeKeys(name, serverUrl);
+		const { key, named, url } = storeKeys(name, serverUrl);
 		const states = this.backend.withLock((current) => ({ result: parseStates(current) }));
-		return (states[key] ?? states[legacyKey])?.tokens;
+		if (states[key]) return states[key].tokens;
+		const legacy = states[named] ?? states[url];
+		return legacy && migrateAccess(legacy, url).tokens;
 	}
 
 	/** Returns whether credentials were stored for the server. Removes legacy state the server would take over. */
 	remove(name: string, serverUrl: string): boolean {
-		const { key, legacyKey } = storeKeys(name, serverUrl);
+		const { key, named, url } = storeKeys(name, serverUrl);
 		return this.backend.withLock((current) => {
 			const states = parseStates(current);
-			const stored = key in states ? key : legacyKey in states ? legacyKey : undefined;
-			if (!stored) return { result: false };
-			delete states[stored];
+			if (!states[key] && !states[named] && !states[url]) return { result: false };
+			delete states[key];
+			delete states[named];
+			delete states[url];
 			return { result: true, next: serializeStates(states) };
 		});
 	}

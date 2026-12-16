@@ -153,6 +153,7 @@ function stateForSignIn(stored: McpOAuthState, options: McpSignInOptions): McpOA
 	delete next.oauthState;
 	delete next.codeVerifier;
 	delete next.pendingDiscovery;
+	delete next.pendingClientInformation;
 	// A registered client cannot use another redirect URI, and its tokens belong to it. `cimd` replaces a
 	// registered client; `auto` keeps it. A Client ID Metadata Document is not stored, so tokens without
 	// a stored client belong to the document.
@@ -197,8 +198,7 @@ export async function completeMcpSignIn(
 		if (response.state !== authorization.state) {
 			throw new Error("The authorization response belongs to a different sign-in");
 		}
-		// The stored PKCE verifier belongs to the latest sign-in; exchanging with it would fail with
-		// `invalid_grant`, which discards the stored tokens.
+		// The stored PKCE verifier belongs to the latest sign-in.
 		if ((await options.store.load())?.oauthState !== authorization.state) {
 			throw new Error("Another sign-in to this MCP server started since; sign in again");
 		}

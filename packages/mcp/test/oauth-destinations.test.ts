@@ -321,6 +321,106 @@ describe("MCP OAuth destination policy", () => {
 		},
 	);
 
+	it.each(["missing snapshot", "ignored binding"])("refuses a provider with %s before handoff", async (reason) => {
+		const { provider, fetch, onRedirect } = flow();
+		if (reason === "missing snapshot") Object.defineProperty(provider, "credentialSnapshot", { value: undefined });
+		else vi.spyOn(provider, "saveCodeVerifier").mockResolvedValue();
+		await expect(authorizeMcp(provider, { serverUrl, fetch })).rejects.toThrow("McpOAuthProvider");
+		expect(onRedirect).not.toHaveBeenCalled();
+		if (reason === "missing snapshot") expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("recovers the provider queue after stale exchanges and browser steps", async () => {
+		const { provider } = flow();
+		const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+		const tokens = { access_token: "active", token_type: "Bearer" };
+		await provider.saveTokens(tokens, discovery);
+		await provider.saveCodeVerifier("latest", discovery, await provider.state());
+		await expect(provider.saveTokens({ ...tokens, access_token: "stale" }, discovery, "old")).rejects.toThrow(
+			"changed",
+		);
+		expect(await provider.tokens()).toEqual(tokens);
+		await expect(provider.saveCodeVerifier("old", discovery, "stale")).rejects.toThrow("changed");
+		expect(await provider.codeVerifier()).toBe("latest");
+		await provider.invalidateCredentials("all");
+		expect(await provider.tokens()).toBeUndefined();
+	});
+
+	it("uses both direct SDK metadata selections on 401 and refuses an unconfigured adapter", async () => {
+		const { provider, fetch, onRedirect } = flow();
+		const policy = {
+			authorizationServerMetadataUrl: new URL("https://config.example/issuer"),
+			protectedResourceMetadataUrl: new URL("https://resource.example/metadata"),
+		};
+		fetch
+			.mockReset()
+			.mockResolvedValueOnce(Response.json(metadata))
+			.mockResolvedValueOnce(Response.json({ resource: serverUrl, authorization_servers: [issuer] }))
+			.mockResolvedValueOnce(Response.json(client))
+			.mockResolvedValueOnce(Response.json({ access_token: "first", refresh_token: "grant", token_type: "Bearer" }))
+			.mockResolvedValueOnce(Response.json({ access_token: "second", token_type: "Bearer" }));
+		await authorizeMcp(provider, { serverUrl, fetch, ...policy });
+		await authorizeMcp(provider, { serverUrl, fetch, ...policy, authorizationCode: "code" });
+		const context = {
+			serverUrl: new URL(serverUrl),
+			response: new Response(null, { status: 401 }),
+			fetch,
+		};
+		await expect(adaptOAuthProvider(provider).onUnauthorized?.(context)).rejects.toThrow("metadata");
+		expect(fetch).toHaveBeenCalledTimes(4);
+		await adaptOAuthProvider(provider, policy).onUnauthorized?.(context);
+		expect((await provider.tokens())?.access_token).toBe("second");
+		expect(fetch.mock.calls.map(([url]) => url.href)).toEqual([
+			policy.authorizationServerMetadataUrl.href,
+			policy.protectedResourceMetadataUrl.href,
+			metadata.registration_endpoint,
+			metadata.token_endpoint,
+			metadata.token_endpoint,
+		]);
+		expect(onRedirect).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the active registration until exchange commits the step-up registration", async () => {
+		const { provider, fetch } = flow();
+		const policy = { serverUrl, fetch, protectedResourceMetadataUrl: new URL("https://resource.example/metadata") };
+		const other = "https://other.example";
+		const grant = { access_token: "access", refresh_token: "grant", token_type: "Bearer" };
+		fetch
+			.mockResolvedValueOnce(Response.json(grant))
+			.mockResolvedValueOnce(Response.json({ resource: serverUrl, authorization_servers: [other] }))
+			.mockResolvedValueOnce(
+				Response.json({
+					...metadata,
+					issuer: other,
+					registration_endpoint: `${other}/register`,
+					authorization_endpoint: `${other}/authorize`,
+					token_endpoint: `${other}/token`,
+				}),
+			)
+			.mockResolvedValueOnce(Response.json({ ...client, client_id: "successor" }))
+			.mockResolvedValueOnce(Response.json({ error: "invalid_grant" }, { status: 400 }))
+			.mockResolvedValueOnce(Response.json(grant))
+			.mockResolvedValueOnce(Response.json(grant))
+			.mockResolvedValueOnce(Response.json(grant));
+		await authorizeMcp(provider, policy);
+		await authorizeMcp(provider, { ...policy, authorizationCode: "first" });
+		await authorizeMcp(provider, { ...policy, skipRefresh: true });
+		expect(await provider.clientInformation()).toEqual(client);
+		await expect(authorizeMcp(provider, { ...policy, authorizationCode: "rejected" })).rejects.toThrow(
+			"invalid_grant",
+		);
+		expect(await provider.clientInformation()).toEqual(client);
+		await expect(authorizeMcp(provider, { ...policy, refreshOnly: true })).resolves.toBe("AUTHORIZED");
+		await authorizeMcp(provider, { ...policy, authorizationCode: "second" });
+		await expect(authorizeMcp(provider, { ...policy, refreshOnly: true })).resolves.toBe("AUTHORIZED");
+		expect(fetch.mock.calls.slice(-3).map(([url, init]) => [url.href, init.body.get("client_id")])).toEqual([
+			[metadata.token_endpoint, "client"],
+			[`${other}/token`, "successor"],
+			[`${other}/token`, "successor"],
+		]);
+		expect((await provider.clientInformation())?.client_id).toBe("successor");
+	});
+
 	it("requires fresh authorization for legacy state without a bound token service", async () => {
 		const store = memoryStore();
 		await store.save({

@@ -109,7 +109,7 @@ import {
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
-import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
+import { ProjectTrustReloadError, type ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
 	formatMissingSessionCwdPrompt,
 	getMissingSessionCwdOptions,
@@ -6668,10 +6668,20 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.session.reload({
-				projectTrustContext: this.createProjectTrustContext(this.sessionManager.getCwd()),
-				beforeSessionStart: restoreChatBeforeSessionStart,
-			});
+			const previousRunner = this.session.extensionRunner;
+			let trustError: ProjectTrustReloadError | undefined;
+			try {
+				await this.session.reload({
+					projectTrustContext: this.createProjectTrustContext(this.sessionManager.getCwd()),
+					beforeSessionStart: restoreChatBeforeSessionStart,
+				});
+			} catch (error) {
+				// A failed trust decision can still start a fresh runner without project extensions.
+				if (!(error instanceof ProjectTrustReloadError) || this.session.extensionRunner === previousRunner) {
+					throw error;
+				}
+				trustError = error;
+			}
 			restoreChatBeforeSessionStart();
 			this.keybindings.reload();
 			const activeHeader = this.customHeader ?? this.builtInHeader;
@@ -6696,7 +6706,11 @@ export class InteractiveMode {
 			if (keybindingsError) {
 				this.showWarning(keybindingsError);
 			}
-			this.showStatus("Reloaded keybindings, extensions, skills, prompts, themes, and context files");
+			if (trustError) {
+				this.showError(`Reload failed: ${trustError.message}`);
+			} else {
+				this.showStatus("Reloaded keybindings, extensions, skills, prompts, themes, and context files");
+			}
 			dismissReloadBox(this.editor as Component);
 			reloadBoxDismissed = true;
 		} catch (error) {

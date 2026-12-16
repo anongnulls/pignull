@@ -2,6 +2,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../../../src/core/agent-session.ts";
+import { ProjectTrustReloadError } from "../../../src/core/resource-loader.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
 import { createHarness, createTestUiContext } from "../harness.ts";
@@ -446,6 +447,56 @@ describe("regression #5943: session_start transient UI", () => {
 
 		expect(context.hideThinkingBlock).toBe(true);
 		expect(events).toEqual(["reload", "rebuild:true", "start:true"]);
+	});
+
+	it("adopts only the fresh fallback runner's shortcuts after a trust failure", async () => {
+		initTheme("dark", false);
+		const fallback = { source: "user" };
+		const fallbackEditor = { source: "user" };
+		const setupExtensionShortcuts = vi.fn();
+		const showError = vi.fn();
+		const showStatus = vi.fn();
+		const setFocus = vi.fn();
+		const context = createReloadCommandContext({
+			session: {
+				extensionRunner: { source: "project" },
+				reload: async (options) => {
+					context.session.extensionRunner = fallback;
+					await options?.beforeSessionStart?.();
+					context.editor = fallbackEditor;
+					throw new ProjectTrustReloadError("Trust check failed");
+				},
+			},
+			ui: { setFocus },
+			setupExtensionShortcuts,
+			showError,
+			showStatus,
+		});
+
+		await interactiveModePrototype.handleReloadCommand.call(context);
+
+		expect(setupExtensionShortcuts).toHaveBeenCalledExactlyOnceWith(fallback);
+		expect(setFocus).toHaveBeenLastCalledWith(fallbackEditor);
+		expect(showError).toHaveBeenCalledExactlyOnceWith("Reload failed: Trust check failed");
+		expect(showStatus).not.toHaveBeenCalled();
+	});
+
+	it("never reattaches previous project shortcuts when trust fails before runner replacement", async () => {
+		initTheme("dark", false);
+		const setupExtensionShortcuts = vi.fn();
+		const context = createReloadCommandContext({
+			session: {
+				reload: async () => {
+					throw new ProjectTrustReloadError("Trust check failed");
+				},
+			},
+			setupExtensionShortcuts,
+			showError: vi.fn(),
+		});
+
+		await interactiveModePrototype.handleReloadCommand.call(context);
+
+		expect(setupExtensionShortcuts).not.toHaveBeenCalled();
 	});
 
 	it("keeps the reload blocker focused until async reload completes", async () => {

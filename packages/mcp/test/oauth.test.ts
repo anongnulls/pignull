@@ -32,7 +32,10 @@ class TestOAuthProvider implements OAuthClientProvider {
 	discovery: OAuthDiscoveryState | undefined;
 	authorizationUrl: URL | undefined;
 
-	constructor(redirectUrl: string) {
+	private serverUrl: string;
+
+	constructor(redirectUrl: string, serverUrl: string) {
+		this.serverUrl = serverUrl;
 		this.redirectUrl = redirectUrl;
 		this.clientMetadata = {
 			redirect_uris: [redirectUrl],
@@ -40,6 +43,23 @@ class TestOAuthProvider implements OAuthClientProvider {
 			grant_types: ["authorization_code", "refresh_token"],
 			response_types: ["code"],
 			token_endpoint_auth_method: "none",
+		};
+	}
+
+	pendingDiscovery: OAuthDiscoveryState | undefined;
+	tokenDiscovery: OAuthDiscoveryState | undefined;
+	pendingClientInformation: OAuthClientInformationMixed | undefined;
+
+	credentialSnapshot() {
+		return {
+			serverUrl: this.serverUrl,
+			tokens: this.tokenSet,
+			oauthState: this.state(),
+			codeVerifier: this.verifier,
+			discovery: this.discovery,
+			pendingDiscovery: this.pendingDiscovery,
+			tokenDiscovery: this.tokenDiscovery,
+			pendingClientInformation: this.pendingClientInformation,
 		};
 	}
 
@@ -59,16 +79,31 @@ class TestOAuthProvider implements OAuthClientProvider {
 		return this.tokenSet;
 	}
 
-	saveTokens(tokens: OAuthTokens): void {
+	saveTokens(tokens: OAuthTokens, discovery: OAuthDiscoveryState, verifier?: string): void {
+		if (verifier !== undefined) {
+			if (verifier !== this.verifier) throw new Error("Stale exchange");
+			if (this.pendingClientInformation) this.client = this.pendingClientInformation;
+			this.verifier = undefined;
+			this.pendingDiscovery = undefined;
+			this.pendingClientInformation = undefined;
+		}
 		this.tokenSet = tokens;
+		this.tokenDiscovery = discovery;
 	}
 
 	redirectToAuthorization(url: URL): void {
 		this.authorizationUrl = url;
 	}
 
-	saveCodeVerifier(verifier: string): void {
+	saveCodeVerifier(
+		verifier: string,
+		discovery: OAuthDiscoveryState,
+		_state?: string,
+		registration?: OAuthClientInformationMixed,
+	): void {
 		this.verifier = verifier;
+		this.pendingDiscovery = discovery;
+		this.pendingClientInformation = registration;
 	}
 
 	codeVerifier(): string {
@@ -220,7 +255,7 @@ describe("MCP OAuth", () => {
 		});
 
 		const callback = await OAuthCallbackServer.listen();
-		const provider = new TestOAuthProvider(callback.redirectUrl);
+		const provider = new TestOAuthProvider(callback.redirectUrl, `${origin}/mcp`);
 		const firstClient = new McpClient({ name: "oauth-test", version: "1.0.0" });
 		await expect(
 			firstClient.connect(
@@ -351,9 +386,6 @@ describe("MCP OAuth", () => {
 	});
 
 	it("asks for authorization instead of refreshing when the server needs more scope", async () => {
-		const provider = new TestOAuthProvider("http://127.0.0.1/callback");
-		provider.client = { client_id: "client" };
-		provider.tokenSet = { access_token: "a1", refresh_token: "r1", token_type: "Bearer", scope: "repo read:org" };
 		const origin = await listen(async (request, response, serverOrigin) => {
 			const url = new URL(request.url ?? "/", serverOrigin);
 			if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -371,6 +403,9 @@ describe("MCP OAuth", () => {
 			response.statusCode = url.pathname === "/token" ? 500 : 404;
 			response.end();
 		});
+		const provider = new TestOAuthProvider("http://127.0.0.1/callback", `${origin}/mcp`);
+		provider.client = { client_id: "client" };
+		provider.tokenSet = { access_token: "a1", refresh_token: "r1", token_type: "Bearer", scope: "repo read:org" };
 		const auth = adaptOAuthProvider(provider);
 		await expect(
 			auth.onUnauthorized?.({
@@ -514,7 +549,7 @@ describe("MCP OAuth", () => {
 				response.end();
 			}
 		});
-		const provider = new TestOAuthProvider("http://127.0.0.1/callback");
+		const provider = new TestOAuthProvider("http://127.0.0.1/callback", `${origin}/mcp`);
 		provider.client = { client_id: "client" };
 		const options = {
 			serverUrl: `${origin}/mcp`,
@@ -542,10 +577,10 @@ describe("MCP OAuth", () => {
 			response.end(JSON.stringify({ access_token: "token", token_type: "Bearer" }));
 		});
 		const exchange = (code: string, iss: string | undefined, issParameterSupported: boolean, metadata = true) => {
-			const provider = new TestOAuthProvider("http://127.0.0.1/callback");
+			const provider = new TestOAuthProvider("http://127.0.0.1/callback", `${origin}/mcp`);
 			provider.client = { client_id: "client" };
 			provider.verifier = "verifier";
-			provider.discovery = {
+			provider.pendingDiscovery = {
 				authorizationServerUrl: origin,
 				authorizationServerMetadata: metadata
 					? {
@@ -594,15 +629,15 @@ describe("MCP OAuth", () => {
 		};
 
 		// Discovery.
-		expect(await run(new TestOAuthProvider("http://127.0.0.1/callback"))).toBe(
+		expect(await run(new TestOAuthProvider("http://127.0.0.1/callback", `${origin}/mcp`))).toBe(
 			"/.well-known/oauth-protected-resource/mcp",
 		);
 
 		// A failed refresh otherwise falls back to a new authorization.
-		const refreshing = new TestOAuthProvider("http://127.0.0.1/callback");
+		const refreshing = new TestOAuthProvider("http://127.0.0.1/callback", `${origin}/mcp`);
 		refreshing.client = { client_id: "client" };
 		refreshing.tokenSet = { access_token: "a1", refresh_token: "r1", token_type: "Bearer" };
-		refreshing.discovery = {
+		refreshing.tokenDiscovery = {
 			authorizationServerUrl: origin,
 			authorizationServerMetadata: {
 				issuer: origin,

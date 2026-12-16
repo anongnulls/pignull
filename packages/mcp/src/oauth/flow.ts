@@ -61,18 +61,26 @@ export interface OAuthClientProvider {
 	clientMetadataDocument?(metadata: AuthorizationServerMetadata | undefined): OAuthClientMetadataDocument | undefined;
 	state?(): string | Promise<string>;
 	/** Atomically load each grant or verifier together with the discovery that issued it. */
-	credentialSnapshot?(): Promise<McpOAuthState>;
+	credentialSnapshot(): McpOAuthState | Promise<McpOAuthState>;
 	clientInformation(
 		discovery?: OAuthDiscoveryState,
 	): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined>;
+	/** Support for dynamic client registration. The flow stages new registrations with the verifier. */
 	saveClientInformation?(
 		information: OAuthClientInformationMixed,
 		discovery?: OAuthDiscoveryState,
 	): void | Promise<void>;
 	tokens(): OAuthTokens | undefined | Promise<OAuthTokens | undefined>;
-	saveTokens(tokens: OAuthTokens, discovery?: OAuthDiscoveryState, verifier?: string): void | Promise<void>;
+	/** Commit tokens and tokenDiscovery together. On exchange also promote the matching pending client. */
+	saveTokens(tokens: OAuthTokens, discovery: OAuthDiscoveryState, verifier?: string): void | Promise<void>;
 	redirectToAuthorization(url: URL): void | Promise<void>;
-	saveCodeVerifier(verifier: string, discovery?: OAuthDiscoveryState, state?: string): void | Promise<void>;
+	/** Save the verifier, pendingDiscovery and any new registration together, preserving the active grant. */
+	saveCodeVerifier(
+		verifier: string,
+		discovery: OAuthDiscoveryState,
+		state?: string,
+		registration?: OAuthClientInformationMixed,
+	): void | Promise<void>;
 	codeVerifier(): string | Promise<string>;
 	addClientAuthentication?: AddClientAuthentication;
 	invalidateCredentials?(kind: "all" | "client" | "tokens" | "verifier" | "discovery"): void | Promise<void>;
@@ -382,31 +390,39 @@ async function newDiscovery(options: OAuthFlowOptions): Promise<OAuthDiscoverySt
 	};
 }
 
+const BINDING_REQUIRED =
+	"OAuth provider must persist grant bindings. Use McpOAuthProvider or implement credentialSnapshot and atomic verifier and token saves.";
+
+async function readCredentials(provider: OAuthClientProvider, serverUrl: string | URL): Promise<McpOAuthState> {
+	if (typeof provider.credentialSnapshot !== "function") throw new Error(BINDING_REQUIRED);
+	const snapshot = await provider.credentialSnapshot();
+	if (!snapshot || snapshot.serverUrl !== new URL(serverUrl).href) throw new Error(BINDING_REQUIRED);
+	return snapshot;
+}
+
 async function runFlow(
 	provider: OAuthClientProvider,
 	options: OAuthFlowOptions,
 	use: FlowUse = {},
 ): Promise<OAuthFlowResult> {
 	const configured = options.authorizationServerMetadataUrl || options.protectedResourceMetadataUrl;
-	const snapshot = await provider.credentialSnapshot?.();
-	const cached = snapshot ? snapshot.discovery : await provider.discoveryState?.();
-	let existing: OAuthTokens | undefined;
-	if (!options.skipRefresh && !options.authorizationCode)
-		existing = snapshot ? snapshot.tokens : await provider.tokens();
+	const snapshot = await readCredentials(provider, options.serverUrl);
+	const cached = snapshot.discovery;
+	let existing = options.skipRefresh || options.authorizationCode ? undefined : snapshot.tokens;
 	if (options.refreshOnly && !existing?.refresh_token) return "REDIRECT";
 
 	// A step-up can be pending while the previous grant refreshes. Neither may inherit
 	// discovery from the other or from a document that changed after authorization.
 	let bound: OAuthDiscoveryState | undefined;
 	if (options.authorizationCode) {
-		bound = snapshot ? snapshot.pendingDiscovery : cached;
+		bound = snapshot.pendingDiscovery;
 		const changedState =
-			options.authorizationState !== undefined && options.authorizationState !== snapshot?.oauthState;
-		if (!bound || !matchesSettings(bound, options) || (snapshot && (!snapshot.codeVerifier || changedState))) {
+			options.authorizationState !== undefined && options.authorizationState !== snapshot.oauthState;
+		if (!bound || !matchesSettings(bound, options) || !snapshot.codeVerifier || changedState) {
 			throw new Error("OAuth authorization binding is missing or changed; sign in again");
 		}
 	} else if (existing?.refresh_token) {
-		bound = snapshot ? snapshot.tokenDiscovery : cached;
+		bound = snapshot.tokenDiscovery;
 		if (!bound || !matchesSettings(bound, options)) {
 			if (options.refreshOnly) return "REDIRECT";
 			bound = undefined;
@@ -416,19 +432,13 @@ async function runFlow(
 	const reusable = !configured && cached && matchesSettings(cached, options) ? cached : undefined;
 	const discovered = bound ?? reusable ?? (await newDiscovery(options));
 	const resource = selectResource(options.serverUrl, discovered.resourceMetadata);
-	if (!bound && (!configured || !snapshot)) {
-		// Older SDK providers have a single discovery slot. Never replace an active binding
-		// with a different token service while still retaining its credentials.
-		if (!snapshot && cached && !sameTokenService(cached, discovered)) {
-			throw new Error("OAuth issuer or token endpoint changed; reset credentials and sign in again");
-		}
-		await provider.saveDiscoveryState?.(discovered);
-	}
+	if (!bound && !configured) await provider.saveDiscoveryState?.(discovered);
 	const metadata = discovered.authorizationServerMetadata;
 	// `||`, not `??`: an empty scope (for example from `scopes_supported: []`) falls through to the next source.
 	const scope =
 		options.scope || discovered.resourceMetadata?.scopes_supported?.join(" ") || provider.clientMetadata.scope;
-	const stored = await provider.clientInformation(discovered);
+	const staged = options.authorizationCode ? snapshot.pendingClientInformation : undefined;
+	const stored = staged ?? (await provider.clientInformation(discovered));
 	use.storedClientId = stored?.client_id;
 	const clientDocument = stored ? undefined : provider.clientMetadataDocument?.(metadata);
 	if (clientDocument) {
@@ -445,6 +455,7 @@ async function runFlow(
 			);
 		}
 	}
+	let registration: OAuthClientInformationMixed | undefined;
 	let client = stored ?? (clientDocument && { client_id: clientDocument.url });
 	if (!client) {
 		if (options.refreshOnly) return "REDIRECT";
@@ -463,7 +474,9 @@ async function runFlow(
 			fetch: options.fetch,
 			signal: options.signal,
 		});
-		await provider.saveClientInformation(client, discovered);
+		// A new registration cannot refresh the previous client's grant.
+		registration = client;
+		existing = undefined;
 	}
 	const tokenOptions: TokenRequestOptions = {
 		serverUrl: options.serverUrl,
@@ -481,7 +494,8 @@ async function runFlow(
 		if (iss !== undefined || metadata?.authorization_response_iss_parameter_supported) {
 			if (iss !== metadata?.issuer) throw new OAuthIssuerMismatchError(metadata?.issuer, iss);
 		}
-		const verifier = snapshot?.codeVerifier ?? (await provider.codeVerifier());
+		const verifier = snapshot.codeVerifier;
+		if (!verifier) throw new Error(BINDING_REQUIRED);
 		const tokens = await exchangeAuthorizationCode(discovered.authorizationServerUrl, {
 			...tokenOptions,
 			code: options.authorizationCode,
@@ -524,7 +538,19 @@ async function runFlow(
 	});
 	// Check the initial browser destination before handing off to the caller. The browser owns its connection.
 	await oauthLookup(authorization.authorizationUrl, options.serverUrl, oauthDeadline(options.signal));
-	await provider.saveCodeVerifier(authorization.codeVerifier, discovered, state);
+	await provider.saveCodeVerifier(authorization.codeVerifier, discovered, state, registration);
+	const saved = await readCredentials(provider, options.serverUrl);
+	if (
+		saved.codeVerifier !== authorization.codeVerifier ||
+		!saved.pendingDiscovery ||
+		!sameTokenService(saved.pendingDiscovery, discovered) ||
+		!matchesSettings(saved.pendingDiscovery, options) ||
+		(state !== undefined && saved.oauthState !== state) ||
+		(registration &&
+			(saved.pendingClientInformation ?? (await provider.clientInformation(discovered)))?.client_id !==
+				registration.client_id)
+	)
+		throw new Error(BINDING_REQUIRED);
 	await provider.redirectToAuthorization(authorization.authorizationUrl);
 	return "REDIRECT";
 }
@@ -534,6 +560,8 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
 	try {
 		return await runFlow(provider, options, use);
 	} catch (error) {
+		// A rejected authorization code belongs to the pending sign-in, never to the live grant.
+		if (options.authorizationCode) throw error;
 		if (error instanceof OAuthError && ["invalid_client", "unauthorized_client"].includes(error.code)) {
 			// A refresh keeps a pending authorization's `state` and verifier: they are the user's sign-in. A client
 			// stored meanwhile (by a sign-in that completed) is not the one the server rejected, so it stays.
@@ -563,7 +591,10 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
  */
 export function adaptOAuthProvider(
 	provider: OAuthClientProvider,
-	options: Pick<OAuthFlowOptions, "approvedRegistrationEndpoint"> = {},
+	options: Pick<
+		OAuthFlowOptions,
+		"approvedRegistrationEndpoint" | "authorizationServerMetadataUrl" | "protectedResourceMetadataUrl"
+	> = {},
 ): AuthProvider {
 	let inFlight: Promise<void> | undefined;
 	return {
@@ -575,17 +606,24 @@ export function adaptOAuthProvider(
 				const current = (await provider.tokens())?.access_token;
 				if (current !== undefined && current !== context.token) return;
 			}
-			inFlight ??= Promise.resolve(insufficientScope ? provider.tokens() : undefined)
-				.then((granted) =>
-					authorizeMcp(provider, {
+			inFlight ??= readCredentials(provider, context.serverUrl)
+				.then((snapshot) => {
+					const policy = {
 						serverUrl: context.serverUrl,
 						approvedRegistrationEndpoint: options.approvedRegistrationEndpoint,
+						authorizationServerMetadataUrl: options.authorizationServerMetadataUrl,
+						protectedResourceMetadataUrl: options.protectedResourceMetadataUrl,
+					};
+					if (snapshot.tokenDiscovery && !matchesSettings(snapshot.tokenDiscovery, policy))
+						throw new Error("Pass the same metadata URLs to adaptOAuthProvider and authorizeMcp");
+					return authorizeMcp(provider, {
+						...policy,
 						resourceMetadataUrl: challenge.resourceMetadataUrl,
-						scope: insufficientScope ? stepUpScope(granted?.scope, challenge.scope) : challenge.scope,
+						scope: insufficientScope ? stepUpScope(snapshot.tokens?.scope, challenge.scope) : challenge.scope,
 						fetch: context.fetch,
 						skipRefresh: insufficientScope,
-					}),
-				)
+					});
+				})
 				.then((result) => {
 					if (result === "REDIRECT") throw new McpOAuthAuthorizationRequiredError();
 				})

@@ -162,7 +162,11 @@ const { client, connected } = connect();
 await connected;
 ```
 
-Inject `McpOAuthStateStore` into `McpOAuthProvider` for durable credentials. The package does not open a browser or choose where credentials are stored.
+Inject `McpOAuthStateStore` into `McpOAuthProvider` for durable credentials. The package does not open a browser or choose where credentials are stored. Use a new storage key for bound credentials, separate from any key used by older SDK versions. Require a fresh sign-in when upgrading. Keep the keys separate during rollback because older versions cannot enforce issuer and token endpoint bindings.
+
+For a custom `OAuthClientProvider`, implement `credentialSnapshot()` to read the canonical server URL and its complete state atomically. Save the PKCE verifier, state, `pendingDiscovery` and any replacement registration together in `saveCodeVerifier()`. Keep the active client and grant available for refresh. On successful exchange, `saveTokens()` must check the verifier and commit the pending registration, tokens and `tokenDiscovery` together. The flow checks persistence before browser handoff. Using `McpOAuthProvider` with a state store implements these steps for you.
+
+Pass the same `authorizationServerMetadataUrl` and `protectedResourceMetadataUrl` overrides to `adaptOAuthProvider(oauth, policy)` and `authorizeMcp(oauth, { ...policy, serverUrl, authorizationCode: code })`. The adapter rejects conflicting metadata settings before starting another authorization.
 
 When registration is hosted on another public origin, verify the exact HTTPS URL before passing it as `approvedRegistrationEndpoint` to `McpOAuthProvider` or to `adaptOAuthProvider(oauth, { approvedRegistrationEndpoint })`. An explicit adapter setting takes precedence. The advertised endpoint must match the approval.
 
