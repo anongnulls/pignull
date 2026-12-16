@@ -77,6 +77,18 @@ export interface OAuthDiscoveryState {
 	authorizationServerMetadata?: AuthorizationServerMetadata;
 	resourceMetadata?: OAuthProtectedResourceMetadata;
 	resourceMetadataUrl?: string;
+	/** Explicit discovery settings under which this authorization was started. */
+	authorizationServerMetadataUrl?: string;
+	protectedResourceMetadataUrl?: string;
+}
+
+/** Client authentication and grants are valid only at the issuing token service. */
+export function sameTokenService(left: OAuthDiscoveryState, right: OAuthDiscoveryState): boolean {
+	return (
+		left.authorizationServerUrl === right.authorizationServerUrl &&
+		left.authorizationServerMetadata?.issuer === right.authorizationServerMetadata?.issuer &&
+		left.authorizationServerMetadata?.token_endpoint === right.authorizationServerMetadata?.token_endpoint
+	);
 }
 
 export interface OAuthServerInfo {

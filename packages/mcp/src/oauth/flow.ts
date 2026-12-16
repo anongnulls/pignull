@@ -6,12 +6,7 @@
 
 import type { AuthProvider, McpFetch, UnauthorizedContext } from "../auth-provider.ts";
 import { isObject } from "../protocol/jsonrpc.ts";
-import {
-	discoverAuthorizationServerMetadata,
-	discoverOAuthServerInfo,
-	parseWwwAuthenticate,
-	selectResource,
-} from "./discovery.ts";
+import { discoverOAuthServerInfo, parseWwwAuthenticate, selectResource } from "./discovery.ts";
 import {
 	McpOAuthAuthorizationRequiredError,
 	OAuthError,
@@ -19,6 +14,7 @@ import {
 	OAuthIssuerMismatchError,
 	OAuthRegistrationError,
 } from "./errors.ts";
+import type { McpOAuthState } from "./provider.ts";
 import {
 	OAuthDestinationError,
 	type OAuthRequestOptions,
@@ -37,6 +33,7 @@ import {
 	type OAuthTokens,
 	parseClientInformation,
 	parseOAuthTokens,
+	sameTokenService,
 } from "./types.ts";
 
 export type AddClientAuthentication = (
@@ -63,12 +60,19 @@ export interface OAuthClientProvider {
 	 */
 	clientMetadataDocument?(metadata: AuthorizationServerMetadata | undefined): OAuthClientMetadataDocument | undefined;
 	state?(): string | Promise<string>;
-	clientInformation(): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined>;
-	saveClientInformation?(information: OAuthClientInformationMixed): void | Promise<void>;
+	/** Atomically load each grant or verifier together with the discovery that issued it. */
+	credentialSnapshot?(): Promise<McpOAuthState>;
+	clientInformation(
+		discovery?: OAuthDiscoveryState,
+	): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined>;
+	saveClientInformation?(
+		information: OAuthClientInformationMixed,
+		discovery?: OAuthDiscoveryState,
+	): void | Promise<void>;
 	tokens(): OAuthTokens | undefined | Promise<OAuthTokens | undefined>;
-	saveTokens(tokens: OAuthTokens): void | Promise<void>;
+	saveTokens(tokens: OAuthTokens, discovery?: OAuthDiscoveryState, verifier?: string): void | Promise<void>;
 	redirectToAuthorization(url: URL): void | Promise<void>;
-	saveCodeVerifier(verifier: string): void | Promise<void>;
+	saveCodeVerifier(verifier: string, discovery?: OAuthDiscoveryState, state?: string): void | Promise<void>;
 	codeVerifier(): string | Promise<string>;
 	addClientAuthentication?: AddClientAuthentication;
 	invalidateCredentials?(kind: "all" | "client" | "tokens" | "verifier" | "discovery"): void | Promise<void>;
@@ -79,6 +83,8 @@ export interface OAuthClientProvider {
 export interface OAuthFlowOptions {
 	serverUrl: string | URL;
 	authorizationCode?: string;
+	/** State of the pending authorization whose code is being exchanged. */
+	authorizationState?: string;
 	/** `iss` parameter of the authorization response that delivered `authorizationCode` (RFC 9207). */
 	iss?: string;
 	scope?: string;
@@ -352,47 +358,77 @@ interface FlowUse {
 	storedClientId?: string;
 }
 
+function matchesSettings(discovery: OAuthDiscoveryState, options: OAuthFlowOptions): boolean {
+	return (
+		discovery.authorizationServerMetadataUrl === options.authorizationServerMetadataUrl?.href &&
+		discovery.protectedResourceMetadataUrl === options.protectedResourceMetadataUrl?.href
+	);
+}
+
+async function newDiscovery(options: OAuthFlowOptions): Promise<OAuthDiscoveryState> {
+	const metadataUrl = options.authorizationServerMetadataUrl && secureEndpoint(options.authorizationServerMetadataUrl);
+	const discovered = await discoverOAuthServerInfo(options.serverUrl, {
+		resourceMetadataUrl: options.protectedResourceMetadataUrl ?? options.resourceMetadataUrl,
+		authorizationServerMetadataUrl: metadataUrl,
+		fetch: options.fetch,
+		skipIssuerValidation: options.skipIssuerValidation,
+		signal: options.signal,
+	});
+	return {
+		...discovered,
+		authorizationServerMetadataUrl: metadataUrl?.href,
+		protectedResourceMetadataUrl: options.protectedResourceMetadataUrl?.href,
+		resourceMetadataUrl: options.resourceMetadataUrl?.href,
+	};
+}
+
 async function runFlow(
 	provider: OAuthClientProvider,
 	options: OAuthFlowOptions,
 	use: FlowUse = {},
 ): Promise<OAuthFlowResult> {
-	const metadataUrl = options.authorizationServerMetadataUrl && secureEndpoint(options.authorizationServerMetadataUrl);
-	// With a configured metadata URL, discovery is not cached, so changing the URL applies at once.
-	const configured = metadataUrl || options.protectedResourceMetadataUrl;
-	const cached = configured ? undefined : await provider.discoveryState?.();
-	const discovered = cached?.authorizationServerUrl
-		? {
-				authorizationServerUrl: cached.authorizationServerUrl,
-				authorizationServerMetadata:
-					cached.authorizationServerMetadata ??
-					(await discoverAuthorizationServerMetadata(cached.authorizationServerUrl, {
-						serverUrl: options.serverUrl,
-						fetch: options.fetch,
-						skipIssuerValidation: options.skipIssuerValidation,
-						signal: options.signal,
-					})),
-				resourceMetadata: cached.resourceMetadata,
-			}
-		: await discoverOAuthServerInfo(options.serverUrl, {
-				resourceMetadataUrl: options.protectedResourceMetadataUrl ?? options.resourceMetadataUrl,
-				authorizationServerMetadataUrl: metadataUrl,
-				fetch: options.fetch,
-				skipIssuerValidation: options.skipIssuerValidation,
-				signal: options.signal,
-			});
+	const configured = options.authorizationServerMetadataUrl || options.protectedResourceMetadataUrl;
+	const snapshot = await provider.credentialSnapshot?.();
+	const cached = snapshot ? snapshot.discovery : await provider.discoveryState?.();
+	let existing: OAuthTokens | undefined;
+	if (!options.skipRefresh && !options.authorizationCode)
+		existing = snapshot ? snapshot.tokens : await provider.tokens();
+	if (options.refreshOnly && !existing?.refresh_token) return "REDIRECT";
+
+	// A step-up can be pending while the previous grant refreshes. Neither may inherit
+	// discovery from the other or from a document that changed after authorization.
+	let bound: OAuthDiscoveryState | undefined;
+	if (options.authorizationCode) {
+		bound = snapshot ? snapshot.pendingDiscovery : cached;
+		const changedState =
+			options.authorizationState !== undefined && options.authorizationState !== snapshot?.oauthState;
+		if (!bound || !matchesSettings(bound, options) || (snapshot && (!snapshot.codeVerifier || changedState))) {
+			throw new Error("OAuth authorization binding is missing or changed; sign in again");
+		}
+	} else if (existing?.refresh_token) {
+		bound = snapshot ? snapshot.tokenDiscovery : cached;
+		if (!bound || !matchesSettings(bound, options)) {
+			if (options.refreshOnly) return "REDIRECT";
+			bound = undefined;
+			existing = undefined;
+		}
+	}
+	const reusable = !configured && cached && matchesSettings(cached, options) ? cached : undefined;
+	const discovered = bound ?? reusable ?? (await newDiscovery(options));
 	const resource = selectResource(options.serverUrl, discovered.resourceMetadata);
-	if (!configured) {
-		await provider.saveDiscoveryState?.({
-			...discovered,
-			...(options.resourceMetadataUrl ? { resourceMetadataUrl: options.resourceMetadataUrl.href } : {}),
-		});
+	if (!bound && (!configured || !snapshot)) {
+		// Older SDK providers have a single discovery slot. Never replace an active binding
+		// with a different token service while still retaining its credentials.
+		if (!snapshot && cached && !sameTokenService(cached, discovered)) {
+			throw new Error("OAuth issuer or token endpoint changed; reset credentials and sign in again");
+		}
+		await provider.saveDiscoveryState?.(discovered);
 	}
 	const metadata = discovered.authorizationServerMetadata;
 	// `||`, not `??`: an empty scope (for example from `scopes_supported: []`) falls through to the next source.
 	const scope =
 		options.scope || discovered.resourceMetadata?.scopes_supported?.join(" ") || provider.clientMetadata.scope;
-	const stored = await provider.clientInformation();
+	const stored = await provider.clientInformation(discovered);
 	use.storedClientId = stored?.client_id;
 	const clientDocument = stored ? undefined : provider.clientMetadataDocument?.(metadata);
 	if (clientDocument) {
@@ -427,7 +463,7 @@ async function runFlow(
 			fetch: options.fetch,
 			signal: options.signal,
 		});
-		await provider.saveClientInformation(client);
+		await provider.saveClientInformation(client, discovered);
 	}
 	const tokenOptions: TokenRequestOptions = {
 		serverUrl: options.serverUrl,
@@ -445,18 +481,18 @@ async function runFlow(
 		if (iss !== undefined || metadata?.authorization_response_iss_parameter_supported) {
 			if (iss !== metadata?.issuer) throw new OAuthIssuerMismatchError(metadata?.issuer, iss);
 		}
+		const verifier = snapshot?.codeVerifier ?? (await provider.codeVerifier());
 		const tokens = await exchangeAuthorizationCode(discovered.authorizationServerUrl, {
 			...tokenOptions,
 			code: options.authorizationCode,
-			codeVerifier: await provider.codeVerifier(),
+			codeVerifier: verifier,
 			redirectUrl,
 		});
 		// A response without `scope` grants the requested scope (RFC 6749 §5.1). Recorded so a step-up can
 		// keep it. Callers pass the options of the authorization request, so `scope` is what was requested.
-		await provider.saveTokens(withScope(tokens, scope));
+		await provider.saveTokens(withScope(tokens, scope), discovered, verifier);
 		return "AUTHORIZED";
 	}
-	const existing = options.skipRefresh ? undefined : await provider.tokens();
 	if (existing?.refresh_token) {
 		try {
 			const tokens = await refreshAuthorization(discovered.authorizationServerUrl, {
@@ -464,7 +500,7 @@ async function runFlow(
 				refreshToken: existing.refresh_token,
 			});
 			// A refresh without `scope` keeps the scope of the grant (RFC 6749 §6).
-			await provider.saveTokens(withScope(tokens, existing.scope));
+			await provider.saveTokens(withScope(tokens, existing.scope), discovered);
 			return "AUTHORIZED";
 		} catch (error) {
 			if (
@@ -488,7 +524,7 @@ async function runFlow(
 	});
 	// Check the initial browser destination before handing off to the caller. The browser owns its connection.
 	await oauthLookup(authorization.authorizationUrl, options.serverUrl, oauthDeadline(options.signal));
-	await provider.saveCodeVerifier(authorization.codeVerifier);
+	await provider.saveCodeVerifier(authorization.codeVerifier, discovered, state);
 	await provider.redirectToAuthorization(authorization.authorizationUrl);
 	return "REDIRECT";
 }

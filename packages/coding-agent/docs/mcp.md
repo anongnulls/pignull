@@ -181,6 +181,8 @@ The client uses that document instead of discovery and trusts it as configured, 
 
 `authServerMetadataUrl` overrides only issuer discovery. If the protected-resource discovery URL redirects, verify the final document URL independently and set `oauth.protectedResourceMetadataUrl` to that exact HTTPS URL. The client then fetches the document directly, even when the server advertises a different URL in its challenge. An explicitly selected document must load without redirects and identify the configured MCP resource. The client uses its scopes and resource identifier during sign-in.
 
+The client records the issuer and token endpoint when it prepares browser sign-in. Code exchange and refresh use the recorded destination, including when a metadata document changes. Changing either metadata URL setting requires a new sign-in, as do older grants without a saved destination. A pending sign-in and an existing grant retain separate destinations.
+
 Dynamic registration uses the issuer origin. If your provider hosts registration separately, verify its exact endpoint before setting `oauth.approvedRegistrationEndpoint` to that public HTTPS URL. The advertised URL must match the configured exception exactly, including path and query.
 
 ### Send a provider token instead of OAuth

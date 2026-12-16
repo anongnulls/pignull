@@ -92,6 +92,10 @@ export default function() {}`,
 	it("keeps a working untrusted runner when saving deferred approval fails", async () => {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
 		const resolve = vi.fn(async () => true).mockRejectedValueOnce(new Error("Cannot save decision"));
+		const events: string[] = [];
+		const beforeSessionStart = () => {
+			events.push("before");
+		};
 		const loader = new DefaultResourceLoader({
 			cwd,
 			agentDir,
@@ -99,9 +103,17 @@ export default function() {}`,
 			projectTrust: { trustWhenEmpty: true, resolve },
 			extensionFactories: [
 				(pi) => {
+					let initialized = false;
+					pi.registerFlag("guard", { type: "boolean", default: false });
+					pi.on("session_start", (event) => {
+						events.push(event.reason);
+						initialized = pi.getFlag("guard") === true;
+					});
 					pi.registerCommand("inspect", {
 						handler: async (_args, ctx) => {
 							void ctx.model;
+							expect(initialized).toBe(true);
+							events.push("inspect");
 						},
 					});
 				},
@@ -116,10 +128,12 @@ export default function() {}`,
 			sessionManager: SessionManager.inMemory(cwd),
 		});
 		try {
+			session.extensionRunner.setFlagValue("guard", true);
 			await session.bindExtensions({});
 			const previous = session.extensionRunner;
 			addResources();
-			await expect(session.reload()).rejects.toThrow("Cannot save decision");
+			await expect(session.reload({ beforeSessionStart })).rejects.toThrow("Cannot save decision");
+			expect(session.extensionRunner.getFlagValues().get("guard")).toBe(true);
 			expect(existsSync(record)).toBe(false);
 			expect(settingsManager.isProjectTrusted()).toBe(false);
 			expect(session.extensionRunner === previous).toBe(false);
@@ -127,7 +141,10 @@ export default function() {}`,
 			const command = session.extensionRunner.getCommand("inspect");
 			expect(command).toBeDefined();
 			await command!.handler("", session.extensionRunner.createCommandContext());
-			await session.reload();
+			expect(events).toEqual(["startup", "before", "reload", "inspect"]);
+			await session.reload({ beforeSessionStart });
+			expect(session.extensionRunner.getFlagValues().get("guard")).toBe(true);
+			expect(events).toEqual(["startup", "before", "reload", "inspect", "before", "reload"]);
 			expect(resolve).toHaveBeenCalledTimes(2);
 			expect(readFileSync(record, "utf8")).toBe("import\n");
 		} finally {

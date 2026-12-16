@@ -3989,7 +3989,8 @@ export class AgentSession {
 				this.syncQueueModesFromSettings();
 				this._pendingToolNames.clear();
 				this._restoredToolNames.clear();
-				this._buildRuntime({ activeToolNames: this.getActiveToolNames() });
+				this._buildRuntime({ activeToolNames: this.getActiveToolNames(), flagValues: previousFlagValues });
+				await this.startReloadedExtensions(options?.beforeSessionStart);
 			}
 			throw error;
 		}
@@ -4006,12 +4007,15 @@ export class AgentSession {
 			includeAllExtensionTools: true,
 		});
 
-		if (this._extensionsBound) {
-			await options?.beforeSessionStart?.();
-			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
-			this._extensionRunner.reportUnhandledMcpServers();
-			await this.extendResourcesFromExtensions("reload");
-		}
+		await this.startReloadedExtensions(options?.beforeSessionStart);
+	}
+
+	private async startReloadedExtensions(beforeSessionStart?: () => void | Promise<void>): Promise<void> {
+		if (!this._extensionsBound) return;
+		await beforeSessionStart?.();
+		await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
+		this._extensionRunner.reportUnhandledMcpServers();
+		await this.extendResourcesFromExtensions("reload");
 	}
 
 	// =========================================================================

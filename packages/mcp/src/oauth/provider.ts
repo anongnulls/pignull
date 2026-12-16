@@ -6,6 +6,7 @@ import type {
 	OAuthDiscoveryState,
 	OAuthTokens,
 } from "./types.ts";
+import { sameTokenService } from "./types.ts";
 
 export interface McpOAuthState {
 	serverUrl: string;
@@ -16,6 +17,10 @@ export interface McpOAuthState {
 	codeVerifier?: string;
 	oauthState?: string;
 	discovery?: OAuthDiscoveryState;
+	/** The pending browser step, current grant and dynamically registered client can coexist. */
+	pendingDiscovery?: OAuthDiscoveryState;
+	tokenDiscovery?: OAuthDiscoveryState;
+	clientDiscovery?: OAuthDiscoveryState;
 }
 
 export interface McpOAuthStateStore {
@@ -94,23 +99,51 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		return state;
 	}
 
-	async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-		return this.configuredClient ?? (await this.load()).clientInformation;
+	async credentialSnapshot(): Promise<McpOAuthState> {
+		return this.load();
 	}
 
-	async saveClientInformation(information: OAuthClientInformationMixed): Promise<void> {
+	async clientInformation(discovery?: OAuthDiscoveryState): Promise<OAuthClientInformationMixed | undefined> {
+		if (this.configuredClient) return this.configuredClient;
+		const state = await this.load();
+		if (!discovery || !state.clientInformation) return state.clientInformation;
+		// Never carry dynamically issued client authentication to a different token service.
+		const owner = state.clientDiscovery;
+		if (!owner || !sameTokenService(owner, discovery)) return undefined;
+		return state.clientInformation;
+	}
+
+	async saveClientInformation(
+		information: OAuthClientInformationMixed,
+		discovery?: OAuthDiscoveryState,
+	): Promise<void> {
 		if (this.configuredClient) return;
-		await this.update((value) => ({ ...value, clientInformation: information }));
+		await this.update((value) => ({
+			...value,
+			clientInformation: information,
+			clientDiscovery: discovery ?? value.discovery,
+		}));
 	}
 
 	async tokens(): Promise<OAuthTokens | undefined> {
 		return (await this.load()).tokens;
 	}
 
-	async saveTokens(tokens: OAuthTokens): Promise<void> {
+	async saveTokens(tokens: OAuthTokens, discovery?: OAuthDiscoveryState, verifier?: string): Promise<void> {
 		const expiresAt = tokens.expires_in === undefined ? undefined : Date.now() + tokens.expires_in * 1000;
 		await this.update((value) => {
-			const next: McpOAuthState = { ...value, tokens };
+			const next: McpOAuthState = {
+				...value,
+				tokens,
+				// Explicit SDK imports without discovery are limited to the configured server's /token.
+				tokenDiscovery: discovery ??
+					value.discovery ?? { authorizationServerUrl: new URL("/", this.serverUrl).href },
+			};
+			if (verifier !== undefined) {
+				if (value.codeVerifier !== verifier) throw new Error("OAuth sign-in changed during exchange");
+				delete next.codeVerifier;
+				delete next.pendingDiscovery;
+			}
 			if (expiresAt === undefined) delete next.tokensExpireAt;
 			else next.tokensExpireAt = expiresAt;
 			return next;
@@ -121,8 +154,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		await this.onRedirect(url);
 	}
 
-	async saveCodeVerifier(verifier: string): Promise<void> {
-		await this.update((value) => ({ ...value, codeVerifier: verifier }));
+	async saveCodeVerifier(verifier: string, discovery?: OAuthDiscoveryState, state?: string): Promise<void> {
+		await this.update((value) => {
+			if (state !== undefined && value.oauthState !== state)
+				throw new Error("OAuth sign-in changed during authorization");
+			return { ...value, codeVerifier: verifier, pendingDiscovery: discovery ?? value.discovery };
+		});
 	}
 
 	async codeVerifier(): Promise<string> {
@@ -134,12 +171,19 @@ export class McpOAuthProvider implements OAuthClientProvider {
 	async invalidateCredentials(kind: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
 		await this.update((value) => {
 			const next = { ...value };
-			if (kind === "all" || kind === "client") delete next.clientInformation;
+			if (kind === "all" || kind === "client") {
+				delete next.clientInformation;
+				delete next.clientDiscovery;
+			}
 			if (kind === "all" || kind === "tokens") {
 				delete next.tokens;
+				delete next.tokenDiscovery;
 				delete next.tokensExpireAt;
 			}
-			if (kind === "all" || kind === "verifier") delete next.codeVerifier;
+			if (kind === "all" || kind === "verifier") {
+				delete next.codeVerifier;
+				delete next.pendingDiscovery;
+			}
 			if (kind === "all" || kind === "discovery") delete next.discovery;
 			if (kind === "all") delete next.oauthState;
 			return next;

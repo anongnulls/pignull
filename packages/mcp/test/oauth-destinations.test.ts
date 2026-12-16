@@ -5,6 +5,7 @@ import {
 	adaptOAuthProvider,
 	authorizeMcp,
 	buildAuthorizationServerDiscoveryUrls,
+	completeMcpSignIn,
 	discoverOAuthServerInfo,
 	McpOAuthAuthorizationRequiredError,
 	McpOAuthProvider,
@@ -237,6 +238,122 @@ describe("MCP OAuth destination policy", () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it.each(["resource", "issuer", "unchanged"] as const)(
+		"pins the %s override through exchange and refresh without callback iss",
+		async (mode) => {
+			const protectedResourceMetadataUrl = new URL("https://resource.example/metadata");
+			const authServerMetadataUrl = new URL("https://config.example/issuer");
+			const settings = {
+				clientId: "test",
+				clientSecret: "fixture",
+				...(mode === "issuer" ? { authServerMetadataUrl } : { protectedResourceMetadataUrl }),
+			};
+			const options = {
+				serverUrl,
+				clientName: "test",
+				redirectUrl: clientMetadata.redirect_uris[0],
+				store: memoryStore(),
+				settings,
+			};
+			let current = issuer;
+			let token = metadata.token_endpoint;
+			const posts: string[] = [];
+			const reads: string[] = [];
+			const fetch = vi.fn(async (url: URL, init: RequestInit) => {
+				if (init.method === "POST") {
+					posts.push(url.href);
+					return Response.json({ access_token: "access", refresh_token: "refresh", token_type: "Bearer" });
+				}
+				reads.push(url.href);
+				if (url.pathname === "/issuer" || url.pathname === "/.well-known/oauth-authorization-server") {
+					return Response.json({
+						...metadata,
+						issuer: current,
+						token_endpoint: token,
+						authorization_endpoint: `${current}/authorize`,
+					});
+				}
+				return Response.json({ resource: serverUrl, authorization_servers: [current] });
+			});
+			vi.stubGlobal("fetch", fetch);
+			try {
+				const authorization = await startMcpSignIn(options);
+				if (authorization.kind !== "redirect") throw new Error("Expected browser step");
+				expect(new URL(authorization.authorizationUrl).origin).toBe(issuer);
+				reads.length = 0;
+				if (mode !== "unchanged") {
+					current = "https://other.example";
+					token = `${current}/token`;
+				}
+				await completeMcpSignIn({
+					...options,
+					authorization,
+					response: { state: authorization.state, code: "code" },
+				});
+				expect(posts).toEqual([metadata.token_endpoint]);
+				expect(await startMcpSignIn(options)).toEqual({ kind: "authorized" });
+				expect(posts).toEqual([metadata.token_endpoint, metadata.token_endpoint]);
+				expect(reads).toEqual([]);
+				const stepUp = { ...options, challenge: { error: "insufficient_scope" } };
+				const another = await startMcpSignIn(stepUp);
+				if (another.kind !== "redirect") throw new Error("Expected fresh browser step");
+				expect(new URL(another.authorizationUrl).origin).toBe(current);
+				expect(await startMcpSignIn(options)).toEqual({ kind: "authorized" });
+				expect(posts).toEqual([metadata.token_endpoint, metadata.token_endpoint, metadata.token_endpoint]);
+				token = "https://third.example/token";
+				await completeMcpSignIn({
+					...stepUp,
+					authorization: another,
+					response: { state: another.state, code: "code2" },
+				});
+				expect(posts.at(-1)).toBe(`${current}/token`);
+				const changed = {
+					...options,
+					settings: { ...settings, authServerMetadataUrl: new URL("https://changed.example/issuer") },
+				};
+				expect((await startMcpSignIn(changed)).kind).toBe("redirect");
+				expect(posts).toHaveLength(4);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		},
+	);
+
+	it("requires fresh authorization for legacy state without a bound token service", async () => {
+		const store = memoryStore();
+		await store.save({
+			serverUrl,
+			tokens: { access_token: "access", refresh_token: "refresh", token_type: "Bearer" },
+			codeVerifier: "verifier",
+			discovery: { authorizationServerUrl: issuer, authorizationServerMetadata: metadata },
+		});
+		const provider = new McpOAuthProvider({
+			serverUrl,
+			clientMetadata,
+			clientId: "client",
+			redirectUrl: clientMetadata.redirect_uris[0],
+			store,
+			onRedirect: vi.fn(),
+		});
+		const fetch = vi.fn();
+		await expect(authorizeMcp(provider, { serverUrl, fetch, refreshOnly: true })).resolves.toBe("REDIRECT");
+		await expect(authorizeMcp(provider, { serverUrl, fetch, authorizationCode: "code" })).rejects.toThrow("binding");
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("does not reuse dynamically issued client authentication after the token endpoint changes", async () => {
+		const { provider } = flow();
+		const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+		await provider.saveClientInformation(client, discovery);
+		expect(await provider.clientInformation(discovery)).toEqual(client);
+		expect(
+			await provider.clientInformation({
+				...discovery,
+				authorizationServerMetadata: { ...metadata, token_endpoint: `${issuer}/new` },
+			}),
+		).toBeUndefined();
 	});
 
 	it("keeps explicitly selected discovery separate from cached metadata", async () => {
