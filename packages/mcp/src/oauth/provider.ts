@@ -21,7 +21,7 @@ export interface McpOAuthState {
 	discovery?: OAuthDiscoveryState;
 	/** The pending browser step, current grant and dynamically registered client can coexist. */
 	pendingDiscovery?: OAuthDiscoveryState;
-	/** Newly issued registration staged while a previous grant remains active. */
+	/** Dynamic registration used by the pending authorization, independent of the live grant. */
 	pendingClientInformation?: OAuthClientInformationMixed;
 	tokenDiscovery?: OAuthDiscoveryState;
 	clientDiscovery?: OAuthDiscoveryState;
@@ -78,7 +78,7 @@ export class MemoryOAuthStateStore implements McpOAuthStateStore {
 	}
 }
 
-/** Legacy bound records can lack a generation until their first successful refresh. */
+/** Compare the observed grant before changing credentials in the shared store. */
 function sameGrant(current: McpOAuthState, expected: McpOAuthState): boolean {
 	return (
 		current.grantId === expected.grantId &&
@@ -142,8 +142,23 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		return state;
 	}
 
-	async credentialSnapshot(): Promise<McpOAuthState> {
-		return this.load();
+	async credentialSnapshot(forRefresh = false): Promise<McpOAuthState> {
+		const snapshot = await this.load();
+		if (!forRefresh || !snapshot.tokens?.refresh_token || !snapshot.tokenDiscovery || snapshot.grantId)
+			return snapshot;
+		// Legacy SDK stores can hold a bound grant without a generation. Claim it before sending
+		// the refresh, so a later sign-out cannot look like the record left by invalidation.
+		const grantId = crypto.randomUUID();
+		await this.update((current) => {
+			if (
+				!sameGrant(current, snapshot) ||
+				current.oauthState !== snapshot.oauthState ||
+				current.codeVerifier !== snapshot.codeVerifier
+			)
+				throw new Error("OAuth refresh superseded by a credential change");
+			return { ...current, grantId };
+		});
+		return { ...snapshot, grantId };
 	}
 
 	async clientInformation(discovery?: OAuthDiscoveryState): Promise<OAuthClientInformationMixed | undefined> {
@@ -234,7 +249,6 @@ export class McpOAuthProvider implements OAuthClientProvider {
 			if (registration && !value.tokens) {
 				next.clientInformation = registration;
 				next.clientDiscovery = next.pendingDiscovery;
-				delete next.pendingClientInformation;
 			}
 			return next;
 		});

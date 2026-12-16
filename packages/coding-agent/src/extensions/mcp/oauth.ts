@@ -23,6 +23,7 @@ import {
 	type McpOAuthSettings,
 	type McpOAuthState,
 	McpRefreshLockBusyError,
+	McpSignInCancelledError,
 	type OAuthCallbackPage,
 	type OAuthChallenge,
 	startMcpSignIn,
@@ -38,7 +39,7 @@ const REFRESH_LOCK_STALE_MS = 20_000;
 const REFRESH_LOCK_WAIT_MS = 25_000;
 const REFRESH_LOCK_RETRY_MS = 100;
 
-type StoredStates = Record<string, McpOAuthState & { versioned?: string }>;
+type StoredStates = Record<string, McpOAuthState & { versioned?: string; signedOut?: true }>;
 
 function parseStates(content: string | undefined): StoredStates {
 	if (content === undefined) return {};
@@ -141,10 +142,17 @@ function isMarker(state: StoredStates[string] | undefined, url: string): boolean
 }
 
 function readState(states: StoredStates, { key, named, url }: StoreKeys): McpOAuthState | undefined {
-	if (isMarker(states[named], url)) return states[key];
+	const legacy = states[named];
+	if (states[key]?.signedOut) {
+		// After logout, an unmarked named record could be a URL account moved by an older client.
+		// Only a completed sign-in that retained this name's marker can supersede the sign-out.
+		return legacy?.serverUrl === url && legacy.versioned === key && legacy.tokens
+			? migrateAccess(legacy, url)
+			: undefined;
+	}
+	if (isMarker(legacy, url)) return states[key];
 	// Earlier clients spread the marker into discovery and PKCE writes before browser approval.
 	// Keep the active grant until sign-in supplies tokens or sign-out removes the named entry.
-	const legacy = states[named];
 	if (legacy?.serverUrl === url && legacy.versioned === key && !("tokens" in legacy)) return states[key];
 	if (legacy) return migrateAccess(legacy, url);
 	if (states[key] || isMarker(states[url], url)) return undefined;
@@ -160,12 +168,10 @@ function saveState(states: StoredStates, { key, named, url }: StoreKeys, state: 
 
 function removeState(states: StoredStates, { key, named, url }: StoreKeys): void {
 	if (!states[named] && !states[key]) delete states[url];
-	delete states[key];
-	delete states[named];
-	if (states[url] && !isMarker(states[url], url)) {
-		// Do not let a signed-out name silently pick up a separate URL-only account.
-		states[named] = { serverUrl: url, versioned: key };
-	}
+	// Older named clients can delete the legacy marker on repeated logout. Record sign-out
+	// independently of that marker, including when a URL-only account appears later.
+	states[key] = { serverUrl: url, signedOut: true };
+	states[named] = { serverUrl: url, versioned: key };
 }
 
 /** Per-server OAuth state (client registration, tokens, pending PKCE verifier) in `mcp-auth.json`. */
@@ -194,7 +200,9 @@ export class McpOAuthCredentialStore {
 				this.backend.withLock((current) => {
 					const states = parseStates(current);
 					const result = readState(states, keys);
-					if (result === states[keys.key]) return { result };
+					if (result === states[keys.key] || (!result && states[keys.key]?.signedOut && states[keys.named])) {
+						return { result };
+					}
 					if (result) saveState(states, keys, result);
 					else removeState(states, keys);
 					return { result, next: serializeStates(states) };
@@ -252,7 +260,9 @@ export class McpOAuthCredentialStore {
 		return this.backend.withLock((current) => {
 			const states = parseStates(current);
 			const stored = readState(states, keys) !== undefined;
-			if (!stored && !states[keys.key]) return { result: false };
+			if (!stored && (!states[keys.key] || (states[keys.key].signedOut && isMarker(states[keys.named], keys.url)))) {
+				return { result: false };
+			}
 			removeState(states, keys);
 			return { result: stored, next: serializeStates(states) };
 		});
@@ -314,6 +324,7 @@ export async function signInMcpServer(options: {
 		const signIn = { serverUrl, store, settings, redirectUrl, challenge, signal, clientName: APP_NAME };
 		const authorization = await startMcpSignIn(signIn);
 		if (authorization.kind === "authorized") return;
+		if (signal?.aborted) throw new McpSignInCancelledError();
 		prompt.showAuthorizationUrl(new URL(authorization.authorizationUrl));
 		const response = await waitForLoopbackSignIn({
 			callback,

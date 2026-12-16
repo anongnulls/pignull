@@ -61,8 +61,8 @@ export interface OAuthClientProvider {
 	clientMetadataDocument?(metadata: AuthorizationServerMetadata | undefined): OAuthClientMetadataDocument | undefined;
 	/** Create state only if the expected grant and pending authorization still match. */
 	state?(expected?: McpOAuthState): string | Promise<string>;
-	/** Atomically load each grant or verifier together with the discovery that issued it. */
-	credentialSnapshot(): McpOAuthState | Promise<McpOAuthState>;
+	/** Load credentials together with their bindings. Reserve a grant generation before refresh. */
+	credentialSnapshot(forRefresh?: boolean): McpOAuthState | Promise<McpOAuthState>;
 	clientInformation(
 		discovery?: OAuthDiscoveryState,
 	): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined>;
@@ -80,7 +80,7 @@ export interface OAuthClientProvider {
 		refreshing?: McpOAuthState,
 	): void | Promise<void>;
 	redirectToAuthorization(url: URL): void | Promise<void>;
-	/** Save the verifier, pendingDiscovery and any new registration together, preserving the active grant. */
+	/** Save the verifier, pendingDiscovery and the registration used, including reused dynamic clients. */
 	saveCodeVerifier(
 		verifier: string,
 		discovery: OAuthDiscoveryState,
@@ -428,9 +428,13 @@ async function newDiscovery(options: OAuthFlowOptions): Promise<OAuthDiscoverySt
 const BINDING_REQUIRED =
 	"OAuth provider must persist grant bindings. Use McpOAuthProvider or implement credentialSnapshot and atomic verifier and token saves.";
 
-async function readCredentials(provider: OAuthClientProvider, serverUrl?: string | URL): Promise<McpOAuthState> {
+async function readCredentials(
+	provider: OAuthClientProvider,
+	serverUrl?: string | URL,
+	forRefresh = false,
+): Promise<McpOAuthState> {
 	if (typeof provider.credentialSnapshot !== "function") throw new Error(BINDING_REQUIRED);
-	const snapshot = await provider.credentialSnapshot();
+	const snapshot = await provider.credentialSnapshot(forRefresh);
 	if (!snapshot?.serverUrl || (serverUrl !== undefined && snapshot.serverUrl !== new URL(serverUrl).href))
 		throw new Error(BINDING_REQUIRED);
 	return snapshot;
@@ -438,10 +442,9 @@ async function readCredentials(provider: OAuthClientProvider, serverUrl?: string
 
 /** A concurrent sign-in can replace the grant under different operator-selected metadata. */
 function refreshResult(current: McpOAuthState, options: OAuthFlowOptions): OAuthFlowResult {
-	if (current.tokens?.access_token && current.tokenDiscovery && matchesSettings(current.tokenDiscovery, options))
-		return "AUTHORIZED";
+	if (current.tokenDiscovery && usableAccessToken(current, options)) return "AUTHORIZED";
 	if (options.refreshOnly) return "REDIRECT";
-	throw new Error("OAuth refresh was superseded by sign-out or a change to the grant's metadata settings");
+	throw new Error("OAuth refresh was superseded and no usable grant remains for these metadata settings");
 }
 
 /** A failed refresh may retry only while it still owns the same grant and pending authorization. */
@@ -451,9 +454,13 @@ function checkRetry(
 	options: OAuthFlowOptions,
 ): OAuthFlowResult | undefined {
 	if (expected.grantId !== current.grantId) return refreshResult(current, options);
-	if (expected.oauthState !== current.oauthState || expected.codeVerifier !== current.codeVerifier) {
+	if (
+		!expected.grantId ||
+		expected.oauthState !== current.oauthState ||
+		expected.codeVerifier !== current.codeVerifier
+	) {
 		if (options.refreshOnly) return "REDIRECT";
-		throw new Error("OAuth retry superseded by another sign-in");
+		throw new Error("OAuth retry superseded or missing a grant generation");
 	}
 	return undefined;
 }
@@ -465,7 +472,11 @@ async function runFlow(
 	retry?: McpOAuthState,
 ): Promise<OAuthFlowResult> {
 	const configured = options.authorizationServerMetadataUrl || options.protectedResourceMetadataUrl;
-	const snapshot = await readCredentials(provider, options.serverUrl);
+	const snapshot = await readCredentials(
+		provider,
+		options.serverUrl,
+		!options.skipRefresh && !options.authorizationCode,
+	);
 	if (retry) {
 		const result = checkRetry(retry, snapshot, options);
 		if (result) return result;
@@ -615,6 +626,17 @@ async function runFlow(
 	});
 	// Check the initial browser destination before handing off to the caller. The browser owns its connection.
 	await oauthLookup(authorization.authorizationUrl, options.serverUrl, oauthDeadline(options.signal));
+	// Keep the dynamic registration used by this browser step, even if a refresh subsequently
+	// invalidates the active client. Configured secrets and client documents stay out of storage.
+	if (
+		stored &&
+		snapshot.clientDiscovery &&
+		sameTokenService(snapshot.clientDiscovery, discovered) &&
+		snapshot.clientInformation?.client_id === stored.client_id &&
+		snapshot.clientInformation.client_secret === stored.client_secret
+	)
+		registration = snapshot.clientInformation;
+	options.signal?.throwIfAborted();
 	await provider.saveCodeVerifier(authorization.codeVerifier, discovered, state, registration, snapshot);
 	const saved = await readCredentials(provider, options.serverUrl);
 	if (
@@ -624,10 +646,11 @@ async function runFlow(
 		!matchesSettings(saved.pendingDiscovery, options) ||
 		(state !== undefined && saved.oauthState !== state) ||
 		(registration &&
-			(saved.pendingClientInformation ?? (await provider.clientInformation(discovered)))?.client_id !==
-				registration.client_id)
+			(saved.pendingClientInformation?.client_id !== registration.client_id ||
+				saved.pendingClientInformation.client_secret !== registration.client_secret))
 	)
 		throw new Error(BINDING_REQUIRED);
+	options.signal?.throwIfAborted();
 	await provider.redirectToAuthorization(authorization.authorizationUrl);
 	return "REDIRECT";
 }

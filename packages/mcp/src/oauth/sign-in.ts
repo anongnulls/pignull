@@ -90,8 +90,8 @@ async function refreshBeforeSignIn(options: McpSignInOptions): Promise<"AUTHORIZ
 	const refreshed = store.withRefreshLock<"AUTHORIZED" | McpOAuthState | undefined>(async () => {
 		// The lock may arrive after the sign-in was cancelled: return at once, so it is released.
 		if (signal?.aborted) return undefined;
-		const state = await store.load();
-		if (!state?.tokens?.refresh_token) return undefined;
+		const state = await createOAuthClientProvider(options, redirectUrl).credentialSnapshot(true);
+		if (!state.tokens?.refresh_token || !state.tokenDiscovery) return undefined;
 		if (settings.clientRegistration === "cimd" && state.clientInformation && !settings.clientId) return undefined;
 		const result = await refreshStoredTokens(options, state, { challenge, redirectUrl });
 		return result === "AUTHORIZED" ? result : state;
@@ -130,6 +130,7 @@ async function startBrowserStep(
 		if (
 			expected &&
 			(!stored ||
+				!expected.grantId ||
 				stored.grantId !== expected.grantId ||
 				stored.oauthState !== expected.oauthState ||
 				stored.codeVerifier !== expected.codeVerifier)
@@ -154,6 +155,7 @@ async function startBrowserStep(
 		skipRefresh: true,
 		authorizationState: fallbackState,
 	});
+	if (options.signal?.aborted) throw new McpSignInCancelledError();
 	const state = authorizationUrl?.searchParams.get("state");
 	if (!authorizationUrl || !state) throw new Error("OAuth flow did not produce an authorization URL and state");
 	const requestedScope = authorizationUrl.searchParams.get("scope");

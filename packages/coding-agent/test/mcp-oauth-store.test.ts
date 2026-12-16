@@ -15,6 +15,16 @@ function storedKeys(backend: InMemoryAuthStorageBackend): string[] {
 	return Object.keys(JSON.parse(backend.withLock((current) => ({ result: current ?? "{}" }))));
 }
 
+function expectSignedOut(backend: InMemoryAuthStorageBackend) {
+	const named = `mcp__work|${SERVER_URL}`;
+	const versioned = `v2|${named}`;
+	const states = JSON.parse(backend.withLock((current) => ({ result: current! })));
+	expect(states).toEqual({
+		[named]: { serverUrl: SERVER_URL, versioned },
+		[versioned]: { serverUrl: SERVER_URL, signedOut: true },
+	});
+}
+
 function interceptPromotion(fn: typeof fs.renameSync) {
 	const rename = fs.renameSync;
 	return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
@@ -114,7 +124,7 @@ describe("MCP OAuth credential store", () => {
 		expect(await store.load()).toEqual(state("old"));
 		expect(await store.load()).toEqual(state("old"));
 		expect(credentials.remove("work", SERVER_URL)).toBe(true);
-		expect(storedKeys(backend)).toEqual([]);
+		expectSignedOut(backend);
 	});
 
 	it("retains the active grant when preparation by a previous named client is cancelled", async () => {
@@ -165,7 +175,7 @@ describe("MCP OAuth credential store", () => {
 		});
 		expect(credentials.tokens("work", SERVER_URL)).toBeUndefined();
 		expect(await store.load()).toBeUndefined();
-		expect(storedKeys(backend)).toEqual([]);
+		expectSignedOut(backend);
 	});
 
 	it("preserves named grants across independent named and URL-only account changes", async () => {
@@ -191,6 +201,75 @@ describe("MCP OAuth credential store", () => {
 		expect(await work.load()).toBeUndefined();
 		expect(await credentials.forServer("other", SERVER_URL).load()).toEqual(state("fourth"));
 		expect(await personal.load()).toEqual(state("second"));
+	});
+
+	it.each(["before", "after"])("keeps a name signed out when a URL account appears %s logout", async (when) => {
+		const backend = new InMemoryAuthStorageBackend();
+		const credentials = new McpOAuthCredentialStore(backend);
+		const work = credentials.forServer("work", SERVER_URL);
+		const named = `mcp__work|${SERVER_URL}`;
+		const addUrlAccount = () =>
+			backend.withLock((current) => ({
+				result: undefined,
+				next: JSON.stringify({ ...JSON.parse(current!), [SERVER_URL]: state("unrelated") }),
+			}));
+		await work.save(state("active"));
+		if (when === "before") addUrlAccount();
+		expect(credentials.remove("work", SERVER_URL)).toBe(true);
+		// The previous named client deletes only the named marker on a second sign-out.
+		backend.withLock((current) => {
+			const states = JSON.parse(current!);
+			delete states[named];
+			return { result: undefined, next: JSON.stringify(states) };
+		});
+		if (when === "after") addUrlAccount();
+		const reopened = new McpOAuthCredentialStore(backend);
+		expect(reopened.tokens("work", SERVER_URL)).toBeUndefined();
+		expect(await work.load()).toBeUndefined();
+		expect(await work.load()).toBeUndefined();
+		expect(reopened.remove("work", SERVER_URL)).toBe(false);
+		await work.update!((current) => {
+			expect(current).toBeUndefined();
+			return undefined;
+		});
+		expect(await reopened.forServer("new", SERVER_URL).load()).toEqual(state("unrelated"));
+		await work.save(state("explicit"));
+		expect(await work.load()).toEqual(state("explicit"));
+		expect(reopened.tokens("new", SERVER_URL)).toEqual(state("unrelated").tokens);
+	});
+
+	it("rejects a previous client's implicit URL takeover after logout while accepting a new named sign-in", async () => {
+		const backend = new InMemoryAuthStorageBackend();
+		const credentials = new McpOAuthCredentialStore(backend);
+		const work = credentials.forServer("work", SERVER_URL);
+		const named = `mcp__work|${SERVER_URL}`;
+		await work.save(state("initial"));
+		expect(credentials.remove("work", SERVER_URL)).toBe(true);
+		backend.withLock((current) => {
+			const states = JSON.parse(current!);
+			states[named] = state("implicit");
+			return { result: undefined, next: JSON.stringify(states) };
+		});
+		expect(await work.load()).toBeUndefined();
+		expect(credentials.tokens("work", SERVER_URL)).toBeUndefined();
+		await work.save(state("explicit"));
+		expect(await work.load()).toEqual(state("explicit"));
+	});
+
+	it("accepts a completed previous-client sign-in that retains the signed-out name's marker", async () => {
+		const backend = new InMemoryAuthStorageBackend();
+		const credentials = new McpOAuthCredentialStore(backend);
+		const work = credentials.forServer("work", SERVER_URL);
+		const named = `mcp__work|${SERVER_URL}`;
+		await work.save(state("active"));
+		expect(credentials.remove("work", SERVER_URL)).toBe(true);
+		backend.withLock((current) => {
+			const states = JSON.parse(current!);
+			states[named] = { ...states[named], ...state("replacement") };
+			return { result: undefined, next: JSON.stringify(states) };
+		});
+		expect(await work.load()).toEqual(state("replacement"));
+		expect(await work.load()).toEqual(state("replacement"));
 	});
 
 	it("updates the authoritative state under the lock and skips writes for unchanged state", async () => {
@@ -389,7 +468,7 @@ describe("MCP OAuth credential store", () => {
 		const store = new McpOAuthCredentialStore(backend);
 
 		expect(store.remove("work", SERVER_URL)).toBe(true);
-		expect(storedKeys(backend)).toEqual([]);
+		expectSignedOut(backend);
 		expect(store.remove("work", SERVER_URL)).toBe(false);
 	});
 });

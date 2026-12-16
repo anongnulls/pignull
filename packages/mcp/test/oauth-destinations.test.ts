@@ -690,9 +690,9 @@ describe("MCP OAuth destination policy", () => {
 		},
 	);
 
-	it.each(["invalid_grant", "invalid_client"])(
-		"checks the post-invalidation snapshot before retrying %s",
-		async (error) => {
+	it.each(["invalid_grant", "invalid_client"].flatMap((error) => [true, false].map((legacy) => ({ error, legacy }))))(
+		"checks the post-invalidation snapshot before retrying $error (legacy grant: $legacy)",
+		async ({ error, legacy }) => {
 			for (const change of ["sign-out", "new sign-in", "unchanged"]) {
 				const store = new MemoryOAuthStateStore();
 				const onRedirect = vi.fn();
@@ -711,10 +711,11 @@ describe("MCP OAuth destination policy", () => {
 					{ access_token: "access", refresh_token: "refresh", token_type: "Bearer" },
 					discovery,
 				);
+				if (legacy) store.save({ ...store.load()!, grantId: undefined });
 				const read = provider.credentialSnapshot.bind(provider);
 				let intervened = false;
-				vi.spyOn(provider, "credentialSnapshot").mockImplementation(async () => {
-					const current = await read();
+				vi.spyOn(provider, "credentialSnapshot").mockImplementation(async (...args) => {
+					const current = await read(...args);
 					if (!current.tokens && !intervened) {
 						intervened = true;
 						if (change === "sign-out") await other.invalidateCredentials("all");
@@ -743,6 +744,49 @@ describe("MCP OAuth destination policy", () => {
 			}
 		},
 	);
+
+	it.each(["success", "invalid_grant"])("checks access-only replacements after a late refresh %s", async (result) => {
+		for (const expired of [true, false]) {
+			const store = new MemoryOAuthStateStore();
+			const { provider } = flow(undefined, store);
+			const other = flow(undefined, store).provider;
+			const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+			await provider.saveClientInformation(client, discovery);
+			await provider.saveTokens(
+				{ access_token: "access", refresh_token: "refresh", token_type: "Bearer" },
+				discovery,
+			);
+			const fetch = vi.fn(async () => {
+				await other.saveTokens(
+					{ access_token: "new", token_type: "Bearer", expires_in: expired ? 0 : 3600 },
+					discovery,
+				);
+				return result === "success"
+					? Response.json({ access_token: "stale", token_type: "Bearer" })
+					: Response.json({ error: result }, { status: 400 });
+			});
+			await expect(authorizeMcp(provider, { serverUrl, fetch, refreshOnly: true })).resolves.toBe(
+				expired ? "REDIRECT" : "AUTHORIZED",
+			);
+			expect(await adaptOAuthProvider(provider).token()).toBe(expired ? undefined : "new");
+			expect(fetch).toHaveBeenCalledOnce();
+		}
+	});
+
+	it("does not open a browser when cancellation arrives during verifier readback", async () => {
+		const { provider, fetch, onRedirect } = flow();
+		const controller = new AbortController();
+		const read = provider.credentialSnapshot.bind(provider);
+		vi.spyOn(provider, "credentialSnapshot").mockImplementation(async (...args) => {
+			const state = await read(...args);
+			if (state.codeVerifier) controller.abort();
+			return state;
+		});
+		await expect(authorizeMcp(provider, { serverUrl, fetch, signal: controller.signal })).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		expect(onRedirect).not.toHaveBeenCalled();
+	});
 
 	it("does not restart sign-in after a sign-out during the two-part refresh", async () => {
 		const store = memoryStore();
