@@ -71,8 +71,13 @@ export interface OAuthClientProvider {
 		discovery?: OAuthDiscoveryState,
 	): void | Promise<void>;
 	tokens(): OAuthTokens | undefined | Promise<OAuthTokens | undefined>;
-	/** Commit tokens and tokenDiscovery together. On exchange also promote the matching pending client. */
-	saveTokens(tokens: OAuthTokens, discovery: OAuthDiscoveryState, verifier?: string): void | Promise<void>;
+	/** Commit tokens and tokenDiscovery together. Promote only the matching verifier or refresh the initiating grant. */
+	saveTokens(
+		tokens: OAuthTokens,
+		discovery: OAuthDiscoveryState,
+		verifier?: string,
+		refreshing?: McpOAuthState,
+	): void | Promise<void>;
 	redirectToAuthorization(url: URL): void | Promise<void>;
 	/** Save the verifier, pendingDiscovery and any new registration together, preserving the active grant. */
 	saveCodeVerifier(
@@ -83,7 +88,11 @@ export interface OAuthClientProvider {
 	): void | Promise<void>;
 	codeVerifier(): string | Promise<string>;
 	addClientAuthentication?: AddClientAuthentication;
-	invalidateCredentials?(kind: "all" | "client" | "tokens" | "verifier" | "discovery"): void | Promise<void>;
+	/** Invalidate only the expected record. "grant" preserves a pending sign-in. */
+	invalidateCredentials?(
+		kind: "all" | "client" | "tokens" | "verifier" | "discovery" | "grant",
+		expected?: McpOAuthState,
+	): void | Promise<void>;
 	saveDiscoveryState?(state: OAuthDiscoveryState): void | Promise<void>;
 	discoveryState?(): OAuthDiscoveryState | undefined | Promise<OAuthDiscoveryState | undefined>;
 }
@@ -362,6 +371,7 @@ export function stepUpScope(granted: string | undefined, challenged: string | un
 
 /** What a flow used, for deciding what to invalidate after it failed. */
 interface FlowUse {
+	snapshot?: McpOAuthState;
 	/** `client_id` of the stored client the flow used; `undefined` when none was stored. */
 	storedClientId?: string;
 }
@@ -439,6 +449,7 @@ async function runFlow(
 		options.scope || discovered.resourceMetadata?.scopes_supported?.join(" ") || provider.clientMetadata.scope;
 	const staged = options.authorizationCode ? snapshot.pendingClientInformation : undefined;
 	const stored = staged ?? (await provider.clientInformation(discovered));
+	use.snapshot = snapshot;
 	use.storedClientId = stored?.client_id;
 	const clientDocument = stored ? undefined : provider.clientMetadataDocument?.(metadata);
 	if (clientDocument) {
@@ -508,14 +519,12 @@ async function runFlow(
 		return "AUTHORIZED";
 	}
 	if (existing?.refresh_token) {
+		let refreshed: OAuthTokens | undefined;
 		try {
-			const tokens = await refreshAuthorization(discovered.authorizationServerUrl, {
+			refreshed = await refreshAuthorization(discovered.authorizationServerUrl, {
 				...tokenOptions,
 				refreshToken: existing.refresh_token,
 			});
-			// A refresh without `scope` keeps the scope of the grant (RFC 6749 §6).
-			await provider.saveTokens(withScope(tokens, existing.scope), discovered);
-			return "AUTHORIZED";
 		} catch (error) {
 			if (
 				options.signal?.aborted ||
@@ -524,6 +533,11 @@ async function runFlow(
 			)
 				throw error;
 			if (error instanceof OAuthError && error.code !== "server_error") throw error;
+		}
+		if (refreshed) {
+			// A refresh without `scope` keeps the scope of the grant (RFC 6749 §6).
+			await provider.saveTokens(withScope(refreshed, existing.scope), discovered, undefined, snapshot);
+			return (await provider.tokens()) ? "AUTHORIZED" : "REDIRECT";
 		}
 	}
 	if (options.refreshOnly) return "REDIRECT";
@@ -560,23 +574,26 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
 	try {
 		return await runFlow(provider, options, use);
 	} catch (error) {
-		// A rejected authorization code belongs to the pending sign-in, never to the live grant.
-		if (options.authorizationCode) throw error;
-		if (error instanceof OAuthError && ["invalid_client", "unauthorized_client"].includes(error.code)) {
-			// A refresh keeps a pending authorization's `state` and verifier: they are the user's sign-in. A client
-			// stored meanwhile (by a sign-in that completed) is not the one the server rejected, so it stays.
-			if (options.refreshOnly) {
-				if ((await provider.clientInformation())?.client_id === use.storedClientId) {
-					for (const kind of ["client", "tokens", "discovery"] as const)
-						await provider.invalidateCredentials?.(kind);
-				}
-			} else {
-				await provider.invalidateCredentials?.("all");
+		const expected = use.snapshot;
+		if (!(error instanceof OAuthError) || !expected) throw error;
+		const rejectedClient = error.code === "invalid_client" || error.code === "unauthorized_client";
+		if (options.authorizationCode) {
+			// Never replay a code with a replacement client. Retire only the rejected registration
+			// for this verifier when no live grant depends on it.
+			if (
+				rejectedClient &&
+				!expected.tokens &&
+				expected.clientInformation?.client_id === use.storedClientId &&
+				use.storedClientId
+			) {
+				await provider.invalidateCredentials?.("client", expected);
 			}
-			return runFlow(provider, options);
+			throw error;
 		}
-		if (error instanceof OAuthError && error.code === "invalid_grant") {
-			await provider.invalidateCredentials?.("tokens");
+		if (rejectedClient || error.code === "invalid_grant") {
+			await provider.invalidateCredentials?.(rejectedClient ? "grant" : "tokens", expected);
+			const current = await readCredentials(provider, options.serverUrl);
+			if (current.tokens && current.grantId !== expected.grantId) return "AUTHORIZED";
 			return runFlow(provider, options);
 		}
 		throw error;

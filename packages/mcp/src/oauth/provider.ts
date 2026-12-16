@@ -12,6 +12,8 @@ export interface McpOAuthState {
 	serverUrl: string;
 	clientInformation?: OAuthClientInformationMixed;
 	tokens?: OAuthTokens;
+	/** Fresh on each successful exchange or refresh, even if the server reuses token strings. */
+	grantId?: string;
 	/** When the access token expires, in milliseconds since the epoch, from `expires_in` at the time it was saved. */
 	tokensExpireAt?: number;
 	codeVerifier?: string;
@@ -29,6 +31,18 @@ export interface McpOAuthState {
 export interface McpOAuthStateStore {
 	load(): McpOAuthState | undefined | Promise<McpOAuthState | undefined>;
 	save(state: McpOAuthState): void | Promise<void>;
+	/** Read, mutate and persist under one shared lock. Returning undefined leaves the record untouched. */
+	update?(mutate: (state: McpOAuthState | undefined) => McpOAuthState | undefined): void | Promise<void>;
+}
+
+/** Stores without transactions require caller serialization across all providers sharing the record. */
+export async function updateOAuthState(
+	store: McpOAuthStateStore,
+	mutate: (state: McpOAuthState | undefined) => McpOAuthState | undefined,
+): Promise<void> {
+	if (store.update) return store.update(mutate);
+	const next = mutate(await store.load());
+	if (next) await store.save(next);
 }
 
 export interface McpOAuthProviderOptions {
@@ -57,6 +71,24 @@ export class MemoryOAuthStateStore implements McpOAuthStateStore {
 	save(state: McpOAuthState): void {
 		this.value = structuredClone(state);
 	}
+
+	update(mutate: (state: McpOAuthState | undefined) => McpOAuthState | undefined): void {
+		const next = mutate(this.load());
+		if (next) this.save(next);
+	}
+}
+
+/** Legacy bound records can lack a generation until their first successful refresh. */
+function sameGrant(current: McpOAuthState, expected: McpOAuthState): boolean {
+	return (
+		current.grantId === expected.grantId &&
+		current.tokens?.access_token === expected.tokens?.access_token &&
+		current.tokens?.refresh_token === expected.tokens?.refresh_token &&
+		current.clientInformation?.client_id === expected.clientInformation?.client_id &&
+		current.clientInformation?.client_secret === expected.clientInformation?.client_secret &&
+		(!expected.tokenDiscovery ||
+			(!!current.tokenDiscovery && sameTokenService(current.tokenDiscovery, expected.tokenDiscovery)))
+	);
 }
 
 /** Default stateful provider for one exact MCP server URL. Applications inject durable storage if needed. */
@@ -132,12 +164,19 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		return (await this.load()).tokens;
 	}
 
-	async saveTokens(tokens: OAuthTokens, discovery?: OAuthDiscoveryState, verifier?: string): Promise<void> {
+	async saveTokens(
+		tokens: OAuthTokens,
+		discovery?: OAuthDiscoveryState,
+		verifier?: string,
+		refreshing?: McpOAuthState,
+	): Promise<void> {
 		const expiresAt = tokens.expires_in === undefined ? undefined : Date.now() + tokens.expires_in * 1000;
 		await this.update((value) => {
+			if (refreshing && !sameGrant(value, refreshing)) return undefined;
 			const next: McpOAuthState = {
 				...value,
 				tokens,
+				grantId: crypto.randomUUID(),
 				// Explicit SDK imports without discovery are limited to the configured server's /token.
 				tokenDiscovery: discovery ??
 					value.discovery ?? { authorizationServerUrl: new URL("/", this.serverUrl).href },
@@ -196,25 +235,32 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		return verifier;
 	}
 
-	async invalidateCredentials(kind: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
+	async invalidateCredentials(
+		kind: "all" | "client" | "tokens" | "verifier" | "discovery" | "grant",
+		expected?: McpOAuthState,
+	): Promise<void> {
 		await this.update((value) => {
+			if (expected && !sameGrant(value, expected)) return undefined;
+			const rejectedRegistration = expected && kind === "client";
+			if (rejectedRegistration && (value.tokens || value.codeVerifier !== expected.codeVerifier)) return undefined;
 			const next = { ...value };
-			if (kind === "all" || kind === "client") {
+			if (kind === "all" || kind === "grant" || kind === "client") {
 				delete next.clientInformation;
 				delete next.clientDiscovery;
 			}
-			if (kind === "all" || kind === "tokens") {
+			if (kind === "all" || kind === "grant" || kind === "tokens") {
 				delete next.tokens;
+				delete next.grantId;
 				delete next.tokenDiscovery;
 				delete next.tokensExpireAt;
 			}
-			if (kind === "all" || kind === "verifier") {
+			if (kind === "all" || kind === "verifier" || rejectedRegistration) {
 				delete next.codeVerifier;
 				delete next.pendingDiscovery;
 				delete next.pendingClientInformation;
 			}
-			if (kind === "all" || kind === "discovery") delete next.discovery;
-			if (kind === "all") delete next.oauthState;
+			if (kind === "all" || kind === "grant" || kind === "discovery") delete next.discovery;
+			if (kind === "all" || rejectedRegistration) delete next.oauthState;
 			return next;
 		});
 	}
@@ -232,10 +278,8 @@ export class McpOAuthProvider implements OAuthClientProvider {
 		return this.own(await this.store.load());
 	}
 
-	private async update(update: (state: McpOAuthState) => McpOAuthState): Promise<void> {
-		const write = this.writes.then(async () => {
-			await this.store.save(update(this.own(await this.store.load())));
-		});
+	private async update(update: (state: McpOAuthState) => McpOAuthState | undefined): Promise<void> {
+		const write = this.writes.then(() => updateOAuthState(this.store, (state) => update(this.own(state))));
 		// Reject this caller on failure, but let the next operation read the last committed state.
 		this.writes = write.catch(() => undefined);
 		await write;

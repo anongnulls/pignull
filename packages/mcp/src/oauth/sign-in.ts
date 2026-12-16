@@ -16,7 +16,7 @@ import {
 } from "./client-settings.ts";
 import { McpRefreshLockBusyError } from "./errors.ts";
 import { authorizeMcp, type OAuthFlowOptions, stepUpScope } from "./flow.ts";
-import type { McpOAuthState } from "./provider.ts";
+import { type McpOAuthState, updateOAuthState } from "./provider.ts";
 import type { OAuthChallenge } from "./types.ts";
 
 /** Options of both halves of a sign-in. Pass the same values to `startMcpSignIn` and `completeMcpSignIn`. */
@@ -118,18 +118,18 @@ function untilAborted<T>(signal: AbortSignal | undefined, promise: Promise<T>): 
 
 async function startBrowserStep(options: McpSignInOptions, stepUp: boolean): Promise<McpSignInRedirect> {
 	const { store, settings, redirectUrl, challenge } = options;
-	const stored = await store.load();
-	if (stored) await store.save(stateForSignIn(stored, options));
+	let grantedScope: string | undefined;
+	await updateOAuthState(store, (stored) => {
+		grantedScope = stored?.tokens?.scope;
+		return stored && stateForSignIn(stored, options);
+	});
 	let authorizationUrl: URL | undefined;
 	const provider = createOAuthClientProvider(options, redirectUrl, (url) => {
 		authorizationUrl = url;
 	});
 	// A server asking for more scope gets it on top of the configured scope and, since the challenge
 	// may list only the missing scopes, on top of the scope granted so far.
-	const scope = mergeScopes(
-		settings.scope,
-		stepUp ? stepUpScope(stored?.tokens?.scope, challenge?.scope) : challenge?.scope,
-	);
+	const scope = mergeScopes(settings.scope, stepUp ? stepUpScope(grantedScope, challenge?.scope) : challenge?.scope);
 	await authorizeMcp(provider, { ...flowOptions(options), scope, skipRefresh: true });
 	if (!authorizationUrl) throw new Error("OAuth flow did not produce an authorization URL");
 	const requestedScope = authorizationUrl.searchParams.get("scope");
@@ -167,6 +167,7 @@ function stateForSignIn(stored: McpOAuthState, options: McpSignInOptions): McpOA
 		delete next.clientInformation;
 		delete next.clientDiscovery;
 		delete next.tokens;
+		delete next.grantId;
 		delete next.tokenDiscovery;
 		delete next.tokensExpireAt;
 	}

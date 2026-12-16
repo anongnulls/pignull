@@ -9,9 +9,9 @@
  * Credentials live in `<agent-dir>/mcp-auth.json`, keyed by server name and URL.
  */
 
-import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import fs, { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import {
@@ -38,16 +38,71 @@ const REFRESH_LOCK_STALE_MS = 20_000;
 const REFRESH_LOCK_WAIT_MS = 25_000;
 const REFRESH_LOCK_RETRY_MS = 100;
 
-type StoredStates = Record<string, McpOAuthState>;
+type StoredStates = Record<string, McpOAuthState & { versioned?: string }>;
 
 function parseStates(content: string | undefined): StoredStates {
-	if (!content?.trim()) return {};
-	const parsed: unknown = JSON.parse(content);
-	return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as StoredStates) : {};
+	if (content === undefined) return {};
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(content);
+	} catch {
+		throw new Error("Cannot read mcp-auth.json. Check for an interrupted migration before signing in again.");
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Invalid mcp-auth.json: expected an object");
+	}
+	return parsed as StoredStates;
 }
 
 function serializeStates(states: StoredStates): string {
 	return `${JSON.stringify(states, null, 2)}\n`;
+}
+
+function syncDirectory(path: string): void {
+	if (process.platform === "win32") return;
+	const fd = fs.openSync(dirname(path), "r");
+	try {
+		fs.fsyncSync(fd);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+function writeVerified(path: string, value: string): void {
+	fs.writeFileSync(path, value, { flag: "wx", mode: 0o600, flush: true });
+	if (fs.readFileSync(path, "utf8") !== value) throw new Error("MCP credential file verification failed");
+}
+
+/** All replacements run under the same resolved file lock used by older clients. */
+function fileBackend(path: string): Pick<AuthStorageBackend, "withLock"> {
+	const backend = new FileAuthStorageBackend(path);
+	return {
+		withLock: (fn) => {
+			if (!fs.existsSync(path) && fs.existsSync(`${path}.recovery`)) {
+				throw new Error("Missing mcp-auth.json. Check the recovery copy before signing in again.");
+			}
+			return backend.withLock((current) => {
+				if (current === undefined) throw new Error("Missing mcp-auth.json");
+				const target = fs.realpathSync(path);
+				const recovery = `${target}.recovery`;
+				const pending = `${target}.pending`;
+				// Parsing the live store must succeed before removing leftovers from a previous interruption.
+				const { result, next } = fn(current);
+				if (fs.existsSync(pending)) fs.unlinkSync(pending);
+				if (fs.existsSync(recovery)) fs.unlinkSync(recovery);
+				if (next !== undefined) {
+					writeVerified(recovery, current);
+					writeVerified(pending, next);
+					syncDirectory(target);
+					fs.renameSync(pending, target);
+					syncDirectory(target);
+					if (fs.readFileSync(target, "utf8") !== next) throw new Error("Cannot verify replaced MCP credentials");
+					fs.unlinkSync(recovery);
+				}
+				return { result };
+			});
+		},
+	};
 }
 
 /** Old binaries look up both unversioned keys and cannot enforce grant bindings. */
@@ -64,38 +119,73 @@ function migrateAccess(state: McpOAuthState, url: string): McpOAuthState {
 	return { serverUrl: url, tokens: { access_token, token_type, scope }, tokensExpireAt: state.tokensExpireAt };
 }
 
+type StoreKeys = ReturnType<typeof storeKeys>;
+
+// Older clients may spread unknown fields into their writes. Only an untouched, empty marker counts.
+function marker(state: StoredStates[string] | undefined, url: string): string | undefined {
+	if (state?.serverUrl !== url || Object.keys(state).length !== 2) return undefined;
+	return typeof state.versioned === "string" && state.versioned ? state.versioned : undefined;
+}
+
+function readState(states: StoredStates, { key, named, url }: StoreKeys): McpOAuthState | undefined {
+	const nameMarker = marker(states[named], url);
+	const urlMarker = marker(states[url], url);
+	if (nameMarker && nameMarker === urlMarker) return states[key];
+	// A rollback login replaces the legacy entry. Deleting it means sign-out.
+	const legacy = (!nameMarker && states[named]) || (!urlMarker && states[url]);
+	return legacy ? migrateAccess(legacy, url) : undefined;
+}
+
+function saveState(states: StoredStates, { key, named, url }: StoreKeys, state: McpOAuthState): void {
+	// URL-only clients cannot distinguish names. Rotate the shared marker when they change accounts.
+	const versioned = marker(states[url], url) ?? randomUUID();
+	states[url] = { serverUrl: url, versioned };
+	states[named] = { serverUrl: url, versioned };
+	states[key] = state;
+}
+
+function removeState(states: StoredStates, { key, named, url }: StoreKeys): void {
+	delete states[key];
+	delete states[named];
+	if (!marker(states[url], url) || !Object.keys(states).some((k) => k.startsWith("v2|") && k.endsWith(`|${url}`))) {
+		delete states[url];
+	}
+}
+
 /** Per-server OAuth state (client registration, tokens, pending PKCE verifier) in `mcp-auth.json`. */
 export class McpOAuthCredentialStore {
-	private readonly backend: AuthStorageBackend;
+	private readonly backend: Pick<AuthStorageBackend, "withLock">;
 	/** Directory for the refresh lock files. Without one, refreshes are only serialized in this process. */
 	private readonly lockDir: string | undefined;
 
 	constructor(backend?: AuthStorageBackend, lockDir?: string) {
-		this.backend = backend ?? new FileAuthStorageBackend(join(getAgentDir(), "mcp-auth.json"));
+		this.backend = backend ?? fileBackend(join(getAgentDir(), "mcp-auth.json"));
 		this.lockDir = backend ? lockDir : getAgentDir();
 	}
 
 	forServer(name: string, serverUrl: string): McpOAuthServerStore {
-		const { key, named, url } = storeKeys(name, serverUrl);
+		const keys = storeKeys(name, serverUrl);
+		const update: NonNullable<McpOAuthServerStore["update"]> = (mutate) =>
+			this.backend.withLock((current) => {
+				const states = parseStates(current);
+				const next = mutate(readState(states, keys));
+				if (!next) return { result: undefined };
+				saveState(states, keys, next);
+				return { result: undefined, next: serializeStates(states) };
+			});
 		return {
-			// The first server to load legacy state takes it over; others with the same URL sign in again.
 			load: () =>
 				this.backend.withLock((current) => {
 					const states = parseStates(current);
-					const legacy = states[named] ?? states[url];
-					if (states[key] || !legacy) return { result: states[key] };
-					states[key] = migrateAccess(legacy, url);
-					delete states[named];
-					delete states[url];
-					return { result: states[key], next: serializeStates(states) };
+					const result = readState(states, keys);
+					if (result === states[keys.key]) return { result };
+					if (result) saveState(states, keys, result);
+					else removeState(states, keys);
+					return { result, next: serializeStates(states) };
 				}),
-			save: (state) =>
-				this.write((states) => {
-					states[key] = state;
-					delete states[named];
-					delete states[url];
-				}),
-			withRefreshLock: (fn) => this.withRefreshLock(key, fn),
+			save: (state) => update(() => state),
+			update,
+			withRefreshLock: (fn) => this.withRefreshLock(keys.key, fn),
 		};
 	}
 
@@ -136,31 +226,19 @@ export class McpOAuthCredentialStore {
 
 	/** The stored tokens of a server, for noticing sign-ins done by another process. Does not take over legacy state. */
 	tokens(name: string, serverUrl: string): McpOAuthState["tokens"] {
-		const { key, named, url } = storeKeys(name, serverUrl);
-		const states = this.backend.withLock((current) => ({ result: parseStates(current) }));
-		if (states[key]) return states[key].tokens;
-		const legacy = states[named] ?? states[url];
-		return legacy && migrateAccess(legacy, url).tokens;
+		const keys = storeKeys(name, serverUrl);
+		return this.backend.withLock((current) => ({ result: readState(parseStates(current), keys)?.tokens }));
 	}
 
 	/** Returns whether credentials were stored for the server. Removes legacy state the server would take over. */
 	remove(name: string, serverUrl: string): boolean {
-		const { key, named, url } = storeKeys(name, serverUrl);
+		const keys = storeKeys(name, serverUrl);
 		return this.backend.withLock((current) => {
 			const states = parseStates(current);
-			if (!states[key] && !states[named] && !states[url]) return { result: false };
-			delete states[key];
-			delete states[named];
-			delete states[url];
-			return { result: true, next: serializeStates(states) };
-		});
-	}
-
-	private write(update: (states: StoredStates) => void): void {
-		this.backend.withLock((current) => {
-			const states = parseStates(current);
-			update(states);
-			return { result: undefined, next: serializeStates(states) };
+			const stored = readState(states, keys) !== undefined;
+			if (!stored && !states[keys.key]) return { result: false };
+			removeState(states, keys);
+			return { result: stored, next: serializeStates(states) };
 		});
 	}
 }

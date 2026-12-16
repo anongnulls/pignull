@@ -34,14 +34,14 @@ const metadata = {
 const publicAnswers = [{ address: "93.184.216.34", family: 4 }];
 const client = { ...clientMetadata, client_id: "client" };
 
-function flow(approvedRegistrationEndpoint?: URL) {
+function flow(approvedRegistrationEndpoint?: URL, store = new MemoryOAuthStateStore()) {
 	const onRedirect = vi.fn();
 	const provider = new McpOAuthProvider({
 		approvedRegistrationEndpoint,
 		serverUrl,
 		redirectUrl: clientMetadata.redirect_uris[0],
 		clientMetadata,
-		store: new MemoryOAuthStateStore(),
+		store,
 		onRedirect,
 	});
 	const fetch = vi
@@ -419,6 +419,96 @@ describe("MCP OAuth destination policy", () => {
 			[`${other}/token`, "successor"],
 		]);
 		expect((await provider.clientInformation())?.client_id).toBe("successor");
+	});
+
+	it.each(["success", "invalid_client", "invalid_grant"])(
+		"ignores a late refresh %s when a step-up has promoted a replacement grant",
+		async (result) => {
+			const store = new MemoryOAuthStateStore();
+			const update = vi.spyOn(store, "update");
+			const { provider: first } = flow(undefined, store);
+			const { provider: second } = flow(undefined, store);
+			const service = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+			const other = "https://other.example";
+			const successor = {
+				authorizationServerUrl: other,
+				authorizationServerMetadata: { ...metadata, issuer: other, token_endpoint: `${other}/token` },
+			};
+			// Token and client strings can be reused by different issuers.
+			const grant = { access_token: "access", refresh_token: "refresh", token_type: "Bearer" };
+			await first.saveClientInformation(client, service);
+			await first.saveTokens(grant, service);
+			await second.saveCodeVerifier("latest", successor, await second.state(), { ...client, client_secret: "new" });
+			const before = store.load();
+			update.mockClear();
+			const exchange = vi.fn().mockResolvedValueOnce(Response.json(grant));
+			const refresh = vi.fn().mockImplementationOnce(async () => {
+				await authorizeMcp(second, { serverUrl, authorizationCode: "code", fetch: exchange });
+				return result === "success"
+					? Response.json({ ...grant, access_token: "stale" })
+					: Response.json({ error: result }, { status: 400 });
+			});
+			await expect(authorizeMcp(first, { serverUrl, fetch: refresh, refreshOnly: true })).resolves.toBe(
+				"AUTHORIZED",
+			);
+			const after = store.load();
+			expect(refresh).toHaveBeenCalledOnce();
+			expect(exchange).toHaveBeenCalledOnce();
+			expect(after?.tokens).toEqual(grant);
+			expect(after?.tokenDiscovery).toEqual(successor);
+			expect(after?.clientDiscovery).toEqual(successor);
+			expect(after?.clientInformation?.client_secret).toBe("new");
+			expect(after?.grantId).not.toBe(before?.grantId);
+			expect(update).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it("fences an old refresh even when the new grant reuses the service and token strings", async () => {
+		const { provider } = flow();
+		const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+		const tokens = { access_token: "access", refresh_token: "refresh", token_type: "Bearer" };
+		await provider.saveTokens(tokens, discovery);
+		const previous = await provider.credentialSnapshot();
+		await provider.saveTokens(tokens, discovery);
+		await provider.saveTokens({ ...tokens, access_token: "stale" }, discovery, undefined, previous);
+		expect(await provider.tokens()).toEqual(tokens);
+		await provider.invalidateCredentials("tokens", previous);
+		expect(await provider.tokens()).toEqual(tokens);
+	});
+
+	it("replaces a rejected registration only on the next sign-in", async () => {
+		const { provider, fetch, onRedirect } = flow();
+		fetch
+			.mockResolvedValueOnce(Response.json({ error: "invalid_client" }, { status: 400 }))
+			.mockResolvedValueOnce(Response.json({ ...client, client_id: "replacement" }));
+		await authorizeMcp(provider, { serverUrl, fetch });
+		await expect(authorizeMcp(provider, { serverUrl, fetch, authorizationCode: "rejected" })).rejects.toThrow(
+			"invalid_client",
+		);
+		expect(await provider.clientInformation()).toBeUndefined();
+		expect(fetch).toHaveBeenCalledTimes(4);
+		expect(onRedirect).toHaveBeenCalledOnce();
+		await authorizeMcp(provider, { serverUrl, fetch });
+		expect(fetch.mock.calls[4][0].href).toBe(metadata.registration_endpoint);
+		expect(onRedirect.mock.calls[1][0].searchParams.get("client_id")).toBe("replacement");
+	});
+
+	it.each(["new verifier", "active grant"])("preserves the %s after a rejected exchange", async (change) => {
+		const { provider, fetch } = flow();
+		const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+		const tokens = { access_token: "current", token_type: "Bearer" };
+		await authorizeMcp(provider, { serverUrl, fetch });
+		fetch.mockImplementationOnce(async () => {
+			if (change === "new verifier") await provider.saveCodeVerifier("new", discovery);
+			else await provider.saveTokens(tokens, discovery);
+			return Response.json({ error: "invalid_client" }, { status: 400 });
+		});
+		await expect(authorizeMcp(provider, { serverUrl, fetch, authorizationCode: "rejected" })).rejects.toThrow(
+			"invalid_client",
+		);
+		expect(await provider.clientInformation()).toEqual(client);
+		if (change === "new verifier") expect(await provider.codeVerifier()).toBe("new");
+		else expect(await provider.tokens()).toEqual(tokens);
 	});
 
 	it("requires fresh authorization for legacy state without a bound token service", async () => {

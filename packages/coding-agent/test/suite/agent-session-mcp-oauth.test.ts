@@ -11,9 +11,9 @@ import { runMcpCommand } from "../../src/extensions/mcp/cli.ts";
 import type { McpOAuthConfig, McpServerEntry } from "../../src/extensions/mcp/config.ts";
 import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
 import { McpOAuthCredentialStore } from "../../src/extensions/mcp/oauth.ts";
+import { allowNetwork } from "../test-network-env.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
 import { startOAuthMcpServer } from "./mcp-oauth-server.ts";
-import { allowNetwork } from "../test-network-env.ts";
 
 describe("AgentSession MCP OAuth", () => {
 	const cleanups: (() => Promise<void> | void)[] = [];
@@ -124,11 +124,8 @@ describe("AgentSession MCP OAuth", () => {
 		expect(server.log.slice(-3)).toEqual(["401 access-1", "token refresh", "call access-2"]);
 
 		// A token past its expiry is refreshed before the request, without a 401 round trip.
-		backend.withLock((current) => {
-			const states = JSON.parse(current ?? "{}") as Record<string, { tokensExpireAt?: number }>;
-			for (const state of Object.values(states)) state.tokensExpireAt = Date.now() - 1_000;
-			return { result: undefined, next: JSON.stringify(states) };
-		});
+		const store = new McpOAuthCredentialStore(backend).forServer("issues", server.url);
+		await store.update!((state) => ({ ...state!, tokensExpireAt: Date.now() - 1_000 }));
 		expect(getMessageText(await callWhoami(harness))).toBe("token access-3");
 		expect(server.log.slice(-2)).toEqual(["token refresh", "call access-3"]);
 
@@ -178,11 +175,8 @@ describe("AgentSession MCP OAuth", () => {
 		await harness.session.prompt("/mcp login issues");
 		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
 		// Still accepted, but close enough to expiry that the next request would refresh it first.
-		backend.withLock((current) => {
-			const states = JSON.parse(current ?? "{}") as Record<string, { tokensExpireAt?: number }>;
-			for (const state of Object.values(states)) state.tokensExpireAt = Date.now() + 10_000;
-			return { result: undefined, next: JSON.stringify(states) };
-		});
+		const store = new McpOAuthCredentialStore(backend).forServer("issues", server.url);
+		await store.update!((state) => ({ ...state!, tokensExpireAt: Date.now() + 10_000 }));
 		server.stall.add("/token");
 
 		expect(await shutdown(harness)).toBeLessThan(2_000);

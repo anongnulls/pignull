@@ -73,8 +73,12 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 	}
 
 	private ensureFileExists(): void {
-		if (!existsSync(this.authPath)) {
-			writeFileSync(this.authPath, "{}", AUTH_FILE_WRITE_OPTIONS);
+		if (existsSync(this.authPath)) return;
+		try {
+			writeFileSync(this.authPath, "{}", { ...AUTH_FILE_WRITE_OPTIONS, flag: "wx" });
+		} catch (error) {
+			// A second initializer must never truncate a store written by the first one.
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		}
 	}
 
