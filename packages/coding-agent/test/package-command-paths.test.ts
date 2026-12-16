@@ -463,14 +463,22 @@ describe("package commands", () => {
 	it("refreshes a configured llama.cpp extension only on explicit request", async () => {
 		vi.stubEnv("PIGNULL_ALLOW_MODEL_NETWORK", "1");
 		vi.stubEnv("LLAMA_BASE_URL", "http://127.0.0.1:19090");
-		const request = vi.fn(async () => Response.json({ data: [] }));
+		vi.stubEnv("LLAMA_API_KEY", "fixture");
+		vi.stubEnv("PIGNULL_ALLOW_AMBIENT_AUTH", undefined);
+		const request = vi.fn(async (_input: unknown, _init?: RequestInit) => Response.json({ data: [] }));
 		vi.stubGlobal("fetch", request);
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		await main(["update", "--models"]);
+		expect(process.exitCode).toBeUndefined();
+		expect(request).not.toHaveBeenCalled();
+
+		vi.stubEnv("PIGNULL_ALLOW_AMBIENT_AUTH", "1");
 		await main(["update", "--models"]);
 		expect(process.exitCode).toBeUndefined();
 		expect(log).toHaveBeenCalledWith(expect.stringContaining("Catalog refresh completed for llama.cpp"));
 		expect(request).toHaveBeenCalledTimes(1);
 		expect(request).toHaveBeenCalledWith("http://127.0.0.1:19090/models", expect.any(Object));
+		expect(new Headers(request.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer fixture");
 		expect(existsSync(join(agentDir, "models-store.json"))).toBe(true);
 	});
 

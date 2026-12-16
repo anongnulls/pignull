@@ -164,6 +164,7 @@ export {
 	setCellDimensions,
 	type TerminalCapabilities,
 } from "./terminal-image.ts";
+export { plainTerminalText } from "./terminal-text.ts";
 export {
 	type Component,
 	Container,

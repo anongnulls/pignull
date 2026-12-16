@@ -8,6 +8,7 @@ import {
 	Container,
 	type Focusable,
 	Input,
+	plainTerminalText,
 	type SelectItem,
 	SelectList,
 	Spacer,
@@ -58,7 +59,7 @@ export interface McpUi {
 function frame(theme: Theme, title: string, body: Component[], footer?: () => string): Container {
 	const container = new Container();
 	container.addChild(new DynamicBorder((text: string) => theme.fg("accent", text)));
-	container.addChild(new ThemedText(() => theme.fg("accent", theme.bold(title)), 1, 0));
+	container.addChild(new ThemedText(() => theme.fg("accent", theme.bold(plainTerminalText(title))), 1, 0));
 	for (const child of body) container.addChild(child);
 	if (footer) {
 		container.addChild(new Spacer(1));
@@ -126,13 +127,19 @@ export class McpManagerView implements McpUi, Component, Focusable {
 				const wanted = selected ?? menu.selected;
 				const body: Component[] = [];
 				const { details, error } = menu;
-				if (details) body.push(new ThemedText(() => this.theme.fg("muted", details), 1, 0));
-				if (error) body.push(new ThemedText(() => this.theme.fg("error", error), 1, 0));
+				if (details) body.push(new ThemedText(() => this.theme.fg("muted", plainTerminalText(details)), 1, 0));
+				if (error) body.push(new ThemedText(() => this.theme.fg("error", plainTerminalText(error)), 1, 0));
 				body.push(new Spacer(1));
 				const footer = () =>
 					`${keyHint("tui.select.confirm", menu.confirmLabel)} • ${keyHint("tui.select.cancel", menu.cancelLabel)}`;
 				if (menu.items.length === 0) {
-					body.push(new ThemedText(() => this.theme.fg("muted", menu.empty ?? "Nothing to show."), 1, 0));
+					body.push(
+						new ThemedText(
+							() => this.theme.fg("muted", plainTerminalText(menu.empty ?? "Nothing to show.")),
+							1,
+							0,
+						),
+					);
 					this.setContent(
 						frame(this.theme, menu.title, body, () => keyHint("tui.select.cancel", menu.cancelLabel)),
 						{
@@ -144,7 +151,11 @@ export class McpManagerView implements McpUi, Component, Focusable {
 					return;
 				}
 				const list = new SelectList(
-					menu.items,
+					menu.items.map((item) => ({
+						...item,
+						label: plainTerminalText(item.label),
+						description: item.description && plainTerminalText(item.description),
+					})),
 					Math.min(menu.items.length, MAX_VISIBLE_ITEMS),
 					getSelectListTheme(),
 				);
@@ -167,7 +178,7 @@ export class McpManagerView implements McpUi, Component, Focusable {
 	}
 
 	status(title: string, message: string, onCancel?: () => void): void {
-		const body = [new Spacer(1), new ThemedText(() => this.theme.fg("muted", message), 1, 0)];
+		const body = [new Spacer(1), new ThemedText(() => this.theme.fg("muted", plainTerminalText(message)), 1, 0)];
 		if (!onCancel) {
 			this.setContent(frame(this.theme, title, body));
 			return;

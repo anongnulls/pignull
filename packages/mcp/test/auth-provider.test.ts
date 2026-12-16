@@ -146,6 +146,23 @@ describe("createMcpAuthProvider", () => {
 		expect(server.registrations).toHaveLength(1);
 	});
 
+	it.each(["complete", "restart"])("isolates a pending step-up's rejected client on %s", async (action) => {
+		const { server, store, stepUp, authorization, provider } = await pendingSignIn();
+		server.failNextRefresh("invalid_client");
+		await expect(provider.onUnauthorized?.(unauthorized(server, "access-1"))).rejects.toBeInstanceOf(
+			McpOAuthAuthorizationRequiredError,
+		);
+		expect((await store.load())?.clientInformation).toBeUndefined();
+		if (action === "complete") {
+			await completeMcpSignIn({ ...stepUp, authorization, response: await browse(authorization) });
+			expect(server.tokenRequests.at(-1)?.get("client_id")).toBe("client-1");
+			expect(await provider.token()).toBe("access-2");
+		} else {
+			const replacement = await startRedirect(stepUp);
+			expect(new URL(replacement.authorizationUrl).searchParams.get("client_id")).toBe("client-2");
+		}
+	});
+
 	it("keeps a client stored while the rejected refresh ran", async () => {
 		const { server, store, provider } = await pendingSignIn();
 		// Another sign-in completes with a new client while the server rejects the old one.

@@ -325,7 +325,7 @@ describe("SettingsManager", () => {
 			writeFileSync(globalSettingsPath, "{ invalid global json");
 			writeFileSync(projectSettingsPath, "{ invalid project json");
 
-			const manager = SettingsManager.create(projectDir, agentDir);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
 			const errors = manager.drainErrors();
 
 			expect(errors).toHaveLength(2);
@@ -427,7 +427,7 @@ describe("SettingsManager", () => {
 			// Delete the .pi folder that beforeEach created
 			rmSync(join(projectDir, ".pignull"), { recursive: true });
 
-			const manager = SettingsManager.create(projectDir, agentDir);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
 
 			// .pi folder should NOT exist yet
 			expect(existsSync(join(projectDir, ".pignull"))).toBe(false);
@@ -489,7 +489,7 @@ describe("SettingsManager", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpIdleTimeoutMs: 300000 }));
 			writeFileSync(join(projectDir, ".pignull", "settings.json"), JSON.stringify({ httpIdleTimeoutMs: 0 }));
 
-			const manager = SettingsManager.create(projectDir, agentDir);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
 
 			expect(manager.getHttpIdleTimeoutMs()).toBe(0);
 		});
@@ -741,7 +741,9 @@ describe("SettingsManager", () => {
 
 			writeFileSync(join(projectDir, ".pignull", "settings.json"), JSON.stringify({ defaultTools: ["grep"] }));
 
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual(["grep"]);
+			expect(SettingsManager.create(projectDir, agentDir, { projectTrusted: true }).getDefaultTools()).toEqual([
+				"grep",
+			]);
 		});
 
 		it("preserves an empty tool list", () => {
@@ -772,7 +774,7 @@ describe("SettingsManager", () => {
 				JSON.stringify({ defaultTools: ["-codemode", "+tool_search"] }),
 			);
 
-			const manager = SettingsManager.create(projectDir, agentDir);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
 			expect(manager.getDefaultTools()).toEqual(["read", "bash", "tool_search"]);
 
 			manager.applyOverrides({ defaultTools: ["+codemode"] });
@@ -782,7 +784,7 @@ describe("SettingsManager", () => {
 		it("applies project modifiers to the built-in defaults without a global setting", () => {
 			writeFileSync(join(projectDir, ".pignull", "settings.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
 
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual([
+			expect(SettingsManager.create(projectDir, agentDir, { projectTrusted: true }).getDefaultTools()).toEqual([
 				"read",
 				"bash",
 				"edit",
@@ -808,7 +810,7 @@ describe("SettingsManager", () => {
 		it("should return project sessionDir, overriding global", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ sessionDir: "/global/sessions" }));
 			writeFileSync(join(projectDir, ".pignull", "settings.json"), JSON.stringify({ sessionDir: "./sessions" }));
-			const manager = SettingsManager.create(projectDir, agentDir);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
 			expect(manager.getSessionDir()).toBe("./sessions");
 		});
 

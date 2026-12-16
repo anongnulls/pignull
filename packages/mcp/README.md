@@ -162,7 +162,19 @@ const { client, connected } = connect();
 await connected;
 ```
 
-Inject `McpOAuthStateStore` into `McpOAuthProvider` for durable credentials. The package does not open a browser or choose where credentials are stored.
+Inject `McpOAuthStateStore` into `McpOAuthProvider` for durable credentials. The package does not open a browser or choose where credentials are stored. Use a new storage key for bound credentials, separate from any key used by older SDK versions. Require a fresh sign-in when upgrading. Keep the keys separate during rollback because older versions cannot enforce issuer and token endpoint bindings.
+
+To import a refreshable grant, pass its verified discovery record to `McpOAuthProvider.saveTokens(tokens, discovery)`. Without that record the provider discards the refresh token. The access token can finish its lifetime under default metadata settings. Neither cached discovery nor the MCP resource URL establishes the issuer of an imported grant.
+
+`createMcpAuthProvider` checks both configured metadata URLs on each access-token read. If your `settings()` resolves secrets, supply a separate `metadataSettings()` returning only `authServerMetadataUrl` and `protectedResourceMetadataUrl` so credential resolution runs only for refresh.
+
+For a custom `OAuthClientProvider`, implement `credentialSnapshot()` to read the canonical server URL and its complete state atomically. When called with `credentialSnapshot(true)`, assign a generation to any older bound refresh grant under the store lock. A retry without a generation cannot resume browser sign-in. Save the PKCE verifier, state, `pendingDiscovery` and the dynamic registration used by the browser request together in `saveCodeVerifier()`, even when reusing the active registration. This keeps the pending code exchange independent of a rejected refresh. Before creating state and again before saving the verifier, check the expected grant and pending authorization under the store lock. A sign-out must cancel the fallback. Keep the active client and grant available for refresh. On successful exchange, `saveTokens()` must check the verifier and commit the pending registration, tokens and `tokenDiscovery` together. The flow checks persistence before browser handoff. Using `McpOAuthProvider` with a state store implements these steps for you.
+
+Each `McpOAuthProvider` has its own write queue. If instances or processes share a credential record, implement `McpOAuthStateStore.update()` as a single atomic read, mutation and write under a shared lock, or serialize all access across those instances. The refresh lock alone does not cover browser sign-in. Return the latest record to the mutation and skip the write when it returns `undefined`. Custom providers must generate a new `grantId` for each committed token set and check the initiating snapshot in the same transaction before applying a refresh response or invalidating rejected credentials.
+
+Pass the same `authorizationServerMetadataUrl` and `protectedResourceMetadataUrl` overrides to `adaptOAuthProvider(oauth, policy)` and `authorizeMcp(oauth, { ...policy, serverUrl, authorizationCode: code })`. The adapter rejects conflicting metadata settings before starting another authorization.
+
+When registration is hosted on another public origin, verify the exact HTTPS URL before passing it as `approvedRegistrationEndpoint` to `McpOAuthProvider` or to `adaptOAuthProvider(oauth, { approvedRegistrationEndpoint })`. An explicit adapter setting takes precedence. The advertised endpoint must match the approval.
 
 #### Sign-in in two halves
 

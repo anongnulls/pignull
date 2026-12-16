@@ -957,6 +957,51 @@ for await (const line of createInterface({ input: process.stdin })) {
 		}
 	});
 
+	it.each(["matching", "changed"])(
+		"checks %s OAuth metadata before sending the first request without resolving the client secret",
+		async (mode) => {
+			const url = "https://resource.example/mcp";
+			const metadata = "https://issuer.example/metadata";
+			const credentials = new McpOAuthCredentialStore(new InMemoryAuthStorageBackend());
+			await credentials.forServer("fake", url).save({
+				serverUrl: url,
+				tokens: { access_token: "access", token_type: "Bearer" },
+				tokenDiscovery: {
+					authorizationServerUrl: "https://issuer.example",
+					authorizationServerMetadataUrl: metadata,
+				},
+			});
+			let token: Promise<string | undefined> | undefined;
+			const connection = new McpServerConnection({
+				entry: {
+					name: "fake",
+					source: "test",
+					config: {
+						url,
+						oauth: {
+							clientSecret: "!exit 1",
+							authServerMetadataUrl: mode === "matching" ? metadata : "https://other.example/metadata",
+						},
+					},
+				},
+				cwd: process.cwd(),
+				credentials,
+				createTransport: (_entry, _cwd, authProvider) => {
+					token = Promise.resolve(authProvider?.token());
+					return createTransport();
+				},
+				onTools: () => {},
+			});
+			try {
+				await connection.getClient();
+				expect(token).toBeDefined();
+				expect(await token).toBe(mode === "matching" ? "access" : undefined);
+			} finally {
+				await connection.close();
+			}
+		},
+	);
+
 	it("resolves the OAuth client secret lazily", async () => {
 		const { connection } = connect(
 			{

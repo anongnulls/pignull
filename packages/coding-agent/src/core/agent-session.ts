@@ -97,6 +97,7 @@ import {
 	type MessageEndEvent,
 	type MessageStartEvent,
 	type MessageUpdateEvent,
+	type ProjectTrustContext,
 	type ReplacedSessionContext,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
@@ -122,7 +123,7 @@ import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
-import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { ProjectTrustReloadError, type ResourceExtensionPaths, type ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
@@ -2715,6 +2716,10 @@ export class AgentSession {
 		return this._followUpMessages;
 	}
 
+	isProjectTrusted(): boolean {
+		return this.settingsManager.isProjectTrusted() || this.resourceLoader.isImplicitlyTrusted?.() === true;
+	}
+
 	get resourceLoader(): ResourceLoader {
 		return this._resourceLoader;
 	}
@@ -3721,7 +3726,7 @@ export class AgentSession {
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
 				isIdle: () => this.isIdle,
-				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
+				isProjectTrusted: () => this.isProjectTrusted(),
 				getSignal: () => this.agent.signal,
 				abort: () => {
 					if (this._extensionAbortHandler) {
@@ -3950,7 +3955,10 @@ export class AgentSession {
 		});
 	}
 
-	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
+	async reload(options?: {
+		projectTrustContext?: ProjectTrustContext;
+		beforeSessionStart?: () => void | Promise<void>;
+	}): Promise<void> {
 		if (this.isStreaming) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}
@@ -3971,9 +3979,22 @@ export class AgentSession {
 				: [];
 		const previousDefaultTools = new Set(getDefaultTools());
 		await this.settingsManager.reload();
-		this.syncQueueModesFromSettings();
 		resetApiProviders();
-		await this._resourceLoader.reload();
+		try {
+			await this._resourceLoader.reload({ projectTrustContext: options?.projectTrustContext });
+		} catch (error) {
+			if (error instanceof ProjectTrustReloadError) {
+				// The old runner is stale. Use only the loader's untrusted fallback, never its previous project.
+				this.settingsManager.setProjectTrusted(false);
+				this.syncQueueModesFromSettings();
+				this._pendingToolNames.clear();
+				this._restoredToolNames.clear();
+				this._buildRuntime({ activeToolNames: this.getActiveToolNames(), flagValues: previousFlagValues });
+				await this.startReloadedExtensions(options?.beforeSessionStart);
+			}
+			throw error;
+		}
+		this.syncQueueModesFromSettings();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
@@ -3986,12 +4007,15 @@ export class AgentSession {
 			includeAllExtensionTools: true,
 		});
 
-		if (this._extensionsBound) {
-			await options?.beforeSessionStart?.();
-			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
-			this._extensionRunner.reportUnhandledMcpServers();
-			await this.extendResourcesFromExtensions("reload");
-		}
+		await this.startReloadedExtensions(options?.beforeSessionStart);
+	}
+
+	private async startReloadedExtensions(beforeSessionStart?: () => void | Promise<void>): Promise<void> {
+		if (!this._extensionsBound) return;
+		await beforeSessionStart?.();
+		await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
+		this._extensionRunner.reportUnhandledMcpServers();
+		await this.extendResourcesFromExtensions("reload");
 	}
 
 	// =========================================================================

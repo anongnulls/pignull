@@ -13,11 +13,10 @@ import {
 	type McpOAuthClientOptions,
 	offersClientMetadataDocument,
 	registeredRedirectUrls,
-	timedFetch,
 } from "./client-settings.ts";
 import { McpRefreshLockBusyError } from "./errors.ts";
 import { authorizeMcp, type OAuthFlowOptions, stepUpScope } from "./flow.ts";
-import type { McpOAuthState } from "./provider.ts";
+import { type McpOAuthState, updateOAuthState } from "./provider.ts";
 import type { OAuthChallenge } from "./types.ts";
 
 /** Options of both halves of a sign-in. Pass the same values to `startMcpSignIn` and `completeMcpSignIn`. */
@@ -77,29 +76,31 @@ export async function startMcpSignIn(options: McpSignInOptions): Promise<McpSign
 	if (options.signal?.aborted) throw new McpSignInCancelledError();
 	// A refresh keeps the granted scope; a server asking for more needs the browser step.
 	const stepUp = options.challenge?.error === "insufficient_scope";
-	if (!stepUp && (await refreshBeforeSignIn(options)) === "AUTHORIZED") return { kind: "authorized" };
-	return cancellable(options.signal, () => startBrowserStep(options, stepUp));
+	const refresh = stepUp ? undefined : await refreshBeforeSignIn(options);
+	if (refresh === "AUTHORIZED") return { kind: "authorized" };
+	return cancellable(options.signal, () => startBrowserStep(options, stepUp, refresh));
 }
 
 /**
  * Refresh the stored tokens, unless `cimd` is to replace a registered client. The refresh uses
  * `redirectUrl` when the tokens came from a Client ID Metadata Document whose documents list it.
  */
-async function refreshBeforeSignIn(options: McpSignInOptions): Promise<"AUTHORIZED" | "REDIRECT"> {
+async function refreshBeforeSignIn(options: McpSignInOptions): Promise<"AUTHORIZED" | McpOAuthState | undefined> {
 	const { store, settings, challenge, redirectUrl, signal } = options;
-	const refreshed = store.withRefreshLock(async () => {
+	const refreshed = store.withRefreshLock<"AUTHORIZED" | McpOAuthState | undefined>(async () => {
 		// The lock may arrive after the sign-in was cancelled: return at once, so it is released.
-		if (signal?.aborted) return "REDIRECT";
-		const state = await store.load();
-		if (!state?.tokens?.refresh_token) return "REDIRECT";
-		if (settings.clientRegistration === "cimd" && state.clientInformation && !settings.clientId) return "REDIRECT";
-		return refreshStoredTokens(options, state, { challenge, redirectUrl });
+		if (signal?.aborted) return undefined;
+		const state = await createOAuthClientProvider(options, redirectUrl).credentialSnapshot(true);
+		if (!state.tokens?.refresh_token || !state.tokenDiscovery) return undefined;
+		if (settings.clientRegistration === "cimd" && state.clientInformation && !settings.clientId) return undefined;
+		const result = await refreshStoredTokens(options, state, { challenge, redirectUrl });
+		return result === "AUTHORIZED" ? result : state;
 	});
 	try {
 		return await untilAborted(signal, refreshed);
 	} catch (error) {
 		// Another process is refreshing and took too long. The user signs in instead.
-		if (error instanceof McpRefreshLockBusyError) return "REDIRECT";
+		if (error instanceof McpRefreshLockBusyError) return undefined;
 		throw error;
 	}
 }
@@ -117,29 +118,53 @@ function untilAborted<T>(signal: AbortSignal | undefined, promise: Promise<T>): 
 	});
 }
 
-async function startBrowserStep(options: McpSignInOptions, stepUp: boolean): Promise<McpSignInRedirect> {
+async function startBrowserStep(
+	options: McpSignInOptions,
+	stepUp: boolean,
+	expected?: McpOAuthState,
+): Promise<McpSignInRedirect> {
 	const { store, settings, redirectUrl, challenge } = options;
-	const stored = await store.load();
-	if (stored) await store.save(stateForSignIn(stored, options));
+	let grantedScope: string | undefined;
+	const fallbackState = expected && crypto.randomUUID();
+	await updateOAuthState(store, (stored) => {
+		if (
+			expected &&
+			(!stored ||
+				!expected.grantId ||
+				stored.grantId !== expected.grantId ||
+				stored.oauthState !== expected.oauthState ||
+				stored.codeVerifier !== expected.codeVerifier)
+		)
+			throw new Error("OAuth sign-in superseded by a credential change");
+		grantedScope = stored?.tokens?.scope;
+		const next = stored && stateForSignIn(stored, options);
+		// Reserve the fallback in the same transaction. An intervening sign-out removes this state.
+		if (next && fallbackState) next.oauthState = fallbackState;
+		return next;
+	});
 	let authorizationUrl: URL | undefined;
 	const provider = createOAuthClientProvider(options, redirectUrl, (url) => {
 		authorizationUrl = url;
 	});
 	// A server asking for more scope gets it on top of the configured scope and, since the challenge
 	// may list only the missing scopes, on top of the scope granted so far.
-	const scope = mergeScopes(
-		settings.scope,
-		stepUp ? stepUpScope(stored?.tokens?.scope, challenge?.scope) : challenge?.scope,
-	);
-	await authorizeMcp(provider, { ...flowOptions(options), scope, skipRefresh: true });
-	if (!authorizationUrl) throw new Error("OAuth flow did not produce an authorization URL");
+	const scope = mergeScopes(settings.scope, stepUp ? stepUpScope(grantedScope, challenge?.scope) : challenge?.scope);
+	await authorizeMcp(provider, {
+		...flowOptions(options),
+		scope,
+		skipRefresh: true,
+		authorizationState: fallbackState,
+	});
+	if (options.signal?.aborted) throw new McpSignInCancelledError();
+	const state = authorizationUrl?.searchParams.get("state");
+	if (!authorizationUrl || !state) throw new Error("OAuth flow did not produce an authorization URL and state");
 	const requestedScope = authorizationUrl.searchParams.get("scope");
 	return {
 		kind: "redirect",
 		authorizationUrl: authorizationUrl.href,
 		// The flow picks the redirect URI, which may be specific to the MCP server.
 		redirectUrl: authorizationUrl.searchParams.get("redirect_uri") ?? redirectUrl,
-		state: await provider.state(),
+		state,
 		...(requestedScope ? { scope: requestedScope } : {}),
 	};
 }
@@ -152,6 +177,9 @@ function stateForSignIn(stored: McpOAuthState, options: McpSignInOptions): McpOA
 	const { settings, redirectUrl } = options;
 	const next: McpOAuthState = { ...stored };
 	delete next.oauthState;
+	delete next.codeVerifier;
+	delete next.pendingDiscovery;
+	delete next.pendingClientInformation;
 	// A registered client cannot use another redirect URI, and its tokens belong to it. `cimd` replaces a
 	// registered client; `auto` keeps it. A Client ID Metadata Document is not stored, so tokens without
 	// a stored client belong to the document.
@@ -163,7 +191,10 @@ function stateForSignIn(stored: McpOAuthState, options: McpSignInOptions): McpOA
 			: offersClientMetadataDocument(settings, options.clientMetadataDocuments, redirectUrl));
 	if (!keepClient) {
 		delete next.clientInformation;
+		delete next.clientDiscovery;
 		delete next.tokens;
+		delete next.grantId;
+		delete next.tokenDiscovery;
 		delete next.tokensExpireAt;
 	}
 	return next;
@@ -194,8 +225,7 @@ export async function completeMcpSignIn(
 		if (response.state !== authorization.state) {
 			throw new Error("The authorization response belongs to a different sign-in");
 		}
-		// The stored PKCE verifier belongs to the latest sign-in; exchanging with it would fail with
-		// `invalid_grant`, which discards the stored tokens.
+		// The stored PKCE verifier belongs to the latest sign-in.
 		if ((await options.store.load())?.oauthState !== authorization.state) {
 			throw new Error("Another sign-in to this MCP server started since; sign in again");
 		}
@@ -205,6 +235,7 @@ export async function completeMcpSignIn(
 			scope: authorization.scope,
 			authorizationRedirectUrl: authorization.redirectUrl,
 			authorizationCode: response.code,
+			authorizationState: authorization.state,
 			iss: response.iss,
 		});
 	});
@@ -214,9 +245,10 @@ export async function completeMcpSignIn(
 function flowOptions(options: McpSignInOptions): OAuthFlowOptions {
 	return {
 		serverUrl: options.serverUrl,
-		fetch: timedFetch(),
+		approvedRegistrationEndpoint: options.settings.approvedRegistrationEndpoint,
 		signal: options.signal,
 		resourceMetadataUrl: options.challenge?.resourceMetadataUrl,
+		protectedResourceMetadataUrl: options.settings.protectedResourceMetadataUrl,
 		authorizationServerMetadataUrl: options.settings.authServerMetadataUrl,
 	};
 }

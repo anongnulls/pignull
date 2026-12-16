@@ -21,6 +21,7 @@ import {
 	setCellDimensions,
 	stripImageSequences,
 } from "./terminal-image.ts";
+import { terminalRow } from "./terminal-text.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 
 /**
@@ -566,11 +567,13 @@ export function paintCanvasLine(
 	if (line === "" || line === SEGMENT_RESET) {
 		return padToWidth ? `${base}${" ".repeat(Math.max(0, width))}\x1b]8;;\x07` : `${base}\x1b]8;;\x07`;
 	}
-	const rewritten = monochrome ? recolorCanvasLine(line, monochrome) : line.replace(SGR_SEQUENCE_RE, (match, params: string) => {
-		const { resetsBg, resetsFg } = inspectSgrResets(params);
-		if (!resetsBg && !resetsFg) return match;
-		return `${match}${resetsBg ? bgAnsi : ""}${resetsFg ? fgAnsi : ""}`;
-	});
+	const rewritten = monochrome
+		? recolorCanvasLine(line, monochrome)
+		: line.replace(SGR_SEQUENCE_RE, (match, params: string) => {
+				const { resetsBg, resetsFg } = inspectSgrResets(params);
+				if (!resetsBg && !resetsFg) return match;
+				return `${match}${resetsBg ? bgAnsi : ""}${resetsFg ? fgAnsi : ""}`;
+			});
 	if (!padToWidth) return `${base}${rewritten}`;
 	const padCols = Math.max(0, width - visibleWidth(line));
 	if (padCols === 0) return `${base}${rewritten}`;
@@ -793,7 +796,8 @@ export abstract class TuiBase extends Container implements TUI {
 	setCanvasStyle(style: TuiCanvasStyle | undefined): void {
 		const prev = this.canvasStyle;
 		if (style?.monochrome) style = { ...style, ...canvasColors(style.monochrome) };
-		const paintChanged = prev?.bgAnsi !== style?.bgAnsi || prev?.fgAnsi !== style?.fgAnsi || prev?.monochrome !== style?.monochrome;
+		const paintChanged =
+			prev?.bgAnsi !== style?.bgAnsi || prev?.fgAnsi !== style?.fgAnsi || prev?.monochrome !== style?.monochrome;
 		this.canvasStyle = style ? { ...style } : undefined;
 		if (!this.stopped && this.ownsTerminal) {
 			// Always reconcile OSC 10/11/12 & cursor state against appliedOsc*Hex so suspended
@@ -1869,19 +1873,17 @@ export abstract class TuiBase extends Container implements TUI {
 
 	protected applyLineResets(lines: string[]): string[] {
 		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i]!;
-			if (!isImageLine(line)) lines[i] = this.prepareTextLine(line) + SEGMENT_RESET;
+			const line = this.prepareTextLine(lines[i]!);
+			lines[i] = isImageLine(line) ? line : line + SEGMENT_RESET;
 		}
 		return lines;
 	}
 
 	/**
-	 * Make a text line ready for the terminal, except for the SEGMENT_RESET that ends it: drop cursor
-	 * markers and normalize it. Returns the same string when there is nothing to change.
+	 * Check every row before output, including image rows. This also drops internal cursor markers.
 	 */
 	protected prepareTextLine(line: string): string {
-		// Cursor markers are internal render metadata and must never reach terminal output.
-		return normalizeTerminalOutput(line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line);
+		return normalizeTerminalOutput(terminalRow(line));
 	}
 
 	private compositeLineAt(

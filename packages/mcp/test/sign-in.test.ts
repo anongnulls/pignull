@@ -353,6 +353,40 @@ describe("client metadata documents", () => {
 });
 
 describe("cancellation", () => {
+	it("checks cancellation after reading the stored verifier back", async () => {
+		const server = await startAuthorizationServer();
+		const controller = new AbortController();
+		const store = recordingStore().store;
+		const load = store.load;
+		store.load = async () => {
+			const state = await load();
+			if (state?.codeVerifier) controller.abort();
+			return state;
+		};
+		await expect(startMcpSignIn(signInOptions(server, { store, signal: controller.signal }))).rejects.toBeInstanceOf(
+			McpSignInCancelledError,
+		);
+		expect(server.authorizations).toHaveLength(0);
+	});
+
+	it("saves a rotated grant when cancellation arrives after the refresh was sent", async () => {
+		const server = await startAuthorizationServer();
+		const recording = recordingStore();
+		const options = signInOptions(server, { store: recording.store });
+		await signIn(options);
+		const controller = new AbortController();
+		const save = recording.store.save;
+		recording.store.save = async (state) => {
+			if (state.tokens?.access_token === "access-2") controller.abort();
+			await save(state);
+		};
+		await expect(startMcpSignIn({ ...options, signal: controller.signal })).rejects.toBeInstanceOf(
+			McpSignInCancelledError,
+		);
+		await Promise.all(recording.lockRuns);
+		expect((await recording.store.load())?.tokens?.access_token).toBe("access-2");
+	});
+
 	it("cancels a start whose request does not answer", async () => {
 		const server = await startAuthorizationServer();
 		server.stall.add("/register");

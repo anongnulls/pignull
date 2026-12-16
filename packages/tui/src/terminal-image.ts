@@ -820,7 +820,7 @@ const MAX_HYPERLINK_URL_LENGTH = 8192;
  * @param url - The URL to link to
  */
 export function hyperlink(text: string, url: string): string {
-	if (url.length > MAX_HYPERLINK_URL_LENGTH) {
+	if (url.length > MAX_HYPERLINK_URL_LENGTH || /[\x00-\x1f\x7f-\x9f]/.test(url)) {
 		return text;
 	}
 	return `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;

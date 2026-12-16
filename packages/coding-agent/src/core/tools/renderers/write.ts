@@ -78,18 +78,19 @@ function updateWriteHighlightCacheIncremental(
 	}
 	if (fileContent.length === cache.rawContent.length) return cache;
 
-	const deltaRaw = fileContent.slice(cache.rawContent.length);
-	const deltaDisplay = normalizeDisplayText(deltaRaw);
-	const deltaNormalized = replaceTabs(deltaDisplay);
+	// An appended chunk can complete an escape sequence in the previous frame. Refilter
+	// from the last raw line boundary, which terminal sequences cannot cross.
+	const lineStart = cache.rawContent.lastIndexOf("\n") + 1;
+	const tail = replaceTabs(normalizeDisplayText(fileContent.slice(lineStart)));
 	cache.rawContent = fileContent;
 	if (cache.normalizedLines.length === 0) {
 		cache.normalizedLines.push("");
 		cache.highlightedLines.push("");
 	}
 
-	const segments = deltaNormalized.split("\n");
+	const segments = tail.split("\n");
 	const lastIndex = cache.normalizedLines.length - 1;
-	cache.normalizedLines[lastIndex] += segments[0];
+	cache.normalizedLines[lastIndex] = segments[0]!;
 	cache.highlightedLines[lastIndex] = highlightSingleLine(cache.normalizedLines[lastIndex], cache.lang);
 	for (let i = 1; i < segments.length; i++) {
 		cache.normalizedLines.push(segments[i]);

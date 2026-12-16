@@ -6,7 +6,8 @@
 
 import type { McpFetch } from "../auth-provider.ts";
 import { LATEST_PROTOCOL_VERSION } from "../protocol/types.ts";
-import { OAuthIssuerMismatchError } from "./errors.ts";
+import { OAuthInsecureEndpointError, OAuthIssuerMismatchError } from "./errors.ts";
+import { type OAuthRequestOptions, oauthRequest } from "./request.ts";
 import {
 	type AuthorizationServerMetadata,
 	type OAuthChallenge,
@@ -55,15 +56,9 @@ export function parseWwwAuthenticate(header: string | null): OAuthChallenge {
 	};
 }
 
-async function fetchMetadata(
-	url: URL,
-	fetch: McpFetch,
-	protocolVersion: string,
-	signal: AbortSignal | undefined,
-): Promise<Response> {
-	return fetch(url, {
+async function fetchMetadata(url: URL, options: OAuthRequestOptions, protocolVersion: string): Promise<Response> {
+	return oauthRequest(url, options, {
 		headers: { Accept: "application/json", "MCP-Protocol-Version": protocolVersion },
-		signal,
 	});
 }
 
@@ -77,24 +72,18 @@ export async function discoverProtectedResourceMetadata(
 	} = {},
 ): Promise<OAuthProtectedResourceMetadata> {
 	const server = new URL(serverUrl);
-	const fetch = options.fetch ?? globalThis.fetch;
+	const request = { ...options, serverUrl };
 	const version = options.protocolVersion ?? LATEST_PROTOCOL_VERSION;
 	let response = await fetchMetadata(
 		options.resourceMetadataUrl
 			? new URL(options.resourceMetadataUrl)
 			: new URL(`/.well-known/oauth-protected-resource${pathSuffix(server.pathname)}`, server.origin),
-		fetch,
+		request,
 		version,
-		options.signal,
 	);
 	if (!options.resourceMetadataUrl && server.pathname !== "/" && isDiscoveryMiss(response.status)) {
 		discard(response);
-		response = await fetchMetadata(
-			new URL("/.well-known/oauth-protected-resource", server.origin),
-			fetch,
-			version,
-			options.signal,
-		);
+		response = await fetchMetadata(new URL("/.well-known/oauth-protected-resource", server.origin), request, version);
 	}
 	if (!response.ok) {
 		discard(response);
@@ -112,22 +101,16 @@ export function buildAuthorizationServerDiscoveryUrls(
 		{ url: new URL(`/.well-known/oauth-authorization-server${path}`, issuer.origin), type: "oauth" },
 		{ url: new URL(`/.well-known/openid-configuration${path}`, issuer.origin), type: "oidc" },
 	];
-	if (path) urls.push({ url: new URL(`${path}/.well-known/openid-configuration`, issuer.origin), type: "oidc" });
+	if (path) urls.push({ url: new URL(`${issuer.origin}${path}/.well-known/openid-configuration`), type: "oidc" });
 	return urls;
 }
 
 export async function discoverAuthorizationServerMetadata(
 	authorizationServerUrl: string | URL,
-	options: { fetch?: McpFetch; protocolVersion?: string; skipIssuerValidation?: boolean; signal?: AbortSignal } = {},
+	options: OAuthRequestOptions & { protocolVersion?: string; skipIssuerValidation?: boolean } = {},
 ): Promise<AuthorizationServerMetadata | undefined> {
-	const fetch = options.fetch ?? globalThis.fetch;
 	for (const { url } of buildAuthorizationServerDiscoveryUrls(authorizationServerUrl)) {
-		const response = await fetchMetadata(
-			url,
-			fetch,
-			options.protocolVersion ?? LATEST_PROTOCOL_VERSION,
-			options.signal,
-		);
+		const response = await fetchMetadata(url, options, options.protocolVersion ?? LATEST_PROTOCOL_VERSION);
 		if (!response.ok) {
 			discard(response);
 			if (isDiscoveryMiss(response.status)) continue;
@@ -156,6 +139,18 @@ export async function discoverOAuthServerInfo(
 		signal?: AbortSignal;
 	} = {},
 ): Promise<OAuthServerInfo> {
+	// Check the configured issuer independently. A protected-resource document named explicitly
+	// by the caller or challenge is still required, even when discovery of the issuer is disabled.
+	let configured: AuthorizationServerMetadata | undefined;
+	if (options.authorizationServerMetadataUrl) {
+		const url = options.authorizationServerMetadataUrl;
+		const response = await fetchMetadata(url, { ...options, serverUrl }, LATEST_PROTOCOL_VERSION);
+		if (!response.ok) {
+			discard(response);
+			throw new Error(`HTTP ${response.status} loading authorization server metadata from ${url}`);
+		}
+		configured = parseAuthorizationServerMetadata(await response.json());
+	}
 	let resourceMetadata: OAuthProtectedResourceMetadata | undefined;
 	try {
 		resourceMetadata = await discoverProtectedResourceMetadata(serverUrl, {
@@ -164,27 +159,22 @@ export async function discoverOAuthServerInfo(
 			signal: options.signal,
 		});
 	} catch (error) {
-		if (error instanceof TypeError) throw error;
+		if (
+			options.resourceMetadataUrl ||
+			error instanceof TypeError ||
+			error instanceof OAuthInsecureEndpointError ||
+			options.signal?.aborted
+		)
+			throw error;
 	}
-	if (options.authorizationServerMetadataUrl) {
-		const url = options.authorizationServerMetadataUrl;
-		const response = await fetchMetadata(
-			url,
-			options.fetch ?? globalThis.fetch,
-			LATEST_PROTOCOL_VERSION,
-			options.signal,
-		);
-		if (!response.ok) {
-			discard(response);
-			throw new Error(`HTTP ${response.status} loading authorization server metadata from ${url}`);
-		}
-		const metadata = parseAuthorizationServerMetadata(await response.json());
-		return { authorizationServerUrl: metadata.issuer, authorizationServerMetadata: metadata, resourceMetadata };
+	if (configured) {
+		return { authorizationServerUrl: configured.issuer, authorizationServerMetadata: configured, resourceMetadata };
 	}
 	const authorizationServerUrl = resourceMetadata?.authorization_servers?.[0] ?? String(new URL("/", serverUrl));
 	return {
 		authorizationServerUrl,
 		authorizationServerMetadata: await discoverAuthorizationServerMetadata(authorizationServerUrl, {
+			serverUrl,
 			fetch: options.fetch,
 			skipIssuerValidation: options.skipIssuerValidation,
 			signal: options.signal,

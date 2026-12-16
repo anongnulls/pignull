@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CredentialStore, createModels, type Provider } from "@earendil-works/pi-ai";
@@ -259,6 +268,30 @@ describe("AuthStorage", () => {
 			anthropic: { type: "api_key", key: "stored" },
 			openai: { type: "api_key", key: "new" },
 		});
+	});
+
+	test.each(["sync", "async"])("publishes the complete first file without hard links (%s)", async (mode) => {
+		vi.spyOn(fs, "linkSync").mockImplementation(() => {
+			throw Object.assign(new Error("unsupported"), { code: "EPERM" });
+		});
+		const backend = new FileAuthStorageBackend(authJsonPath);
+		const read = (current: string | undefined) => ({ result: current });
+		const current =
+			mode === "sync" ? backend.withLock(read) : await backend.withLockAsync(async (value) => read(value));
+		expect(current).toBe("{}");
+		expect(readFileSync(authJsonPath, "utf8")).toBe("{}");
+		expect(fs.readdirSync(tempDir)).toEqual(["auth.json"]);
+	});
+
+	test("the hard-link fallback preserves a concurrent initializer's complete file", () => {
+		const backend = new FileAuthStorageBackend(authJsonPath);
+		const winningFile = JSON.stringify({ example: { type: "api_key", key: "fixture" } });
+		vi.spyOn(fs, "linkSync").mockImplementationOnce(() => {
+			writeFileSync(authJsonPath, winningFile);
+			throw Object.assign(new Error("unsupported"), { code: "ENOTSUP" });
+		});
+		expect(backend.withLock((current) => ({ result: current }))).toBe(winningFile);
+		expect(fs.readdirSync(tempDir)).toEqual(["auth.json"]);
 	});
 
 	test("retries a briefly contended file lock", async () => {

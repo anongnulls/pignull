@@ -1307,6 +1307,7 @@ Content`,
 			settingsManager = SettingsManager.inMemory({
 				npmCommand: ["mise", "exec", "node@20", "--", "pnpm"],
 			});
+			settingsManager.setProjectTrusted(true);
 			packageManager = new DefaultPackageManager({
 				cwd: tempDir,
 				agentDir,

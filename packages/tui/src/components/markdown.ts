@@ -2,6 +2,7 @@ import { Lexer, Marked, type Token, Tokenizer, type TokenizerExtension, type Tok
 import markedCjkFriendly from "marked-cjk-friendly";
 import { renderLatex } from "../latex.ts";
 import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
+import { plainTerminalText, transformedMarkdown } from "../terminal-text.ts";
 import type { Component } from "../tui.ts";
 import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 
@@ -459,7 +460,8 @@ export class Markdown implements Component {
 
 		// Calculate available width for content (subtract horizontal padding)
 		const contentWidth = Math.max(1, width - this.paddingX * 2);
-		const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
+		const source = plainTerminalText(this.text);
+		const text = this.options.transform ? transformedMarkdown(this.options.transform(source, contentWidth)) : source;
 
 		// Don't render anything if there's no actual text
 		if (!text || text.trim() === "") {

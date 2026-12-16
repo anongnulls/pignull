@@ -216,6 +216,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 					serverUrl: url,
 					store: options.credentials.forServer(this.entry.name, url),
 					settings: () => this.oauthSettings(),
+					metadataSettings: () => this.oauthMetadataSettings(),
 					onChallenge: (challenge) => {
 						this.challenge = challenge;
 					},
@@ -243,6 +244,17 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		return usesOAuth(this.entry) && "url" in this.entry.config ? this.entry.config.url : undefined;
 	}
 
+	private oauthMetadataSettings(): Pick<McpOAuthSettings, "authServerMetadataUrl" | "protectedResourceMetadataUrl"> {
+		const oauth = "url" in this.entry.config ? this.entry.config.oauth : undefined;
+		if (!oauth) return {};
+		return {
+			protectedResourceMetadataUrl: oauth.protectedResourceMetadataUrl
+				? new URL(oauth.protectedResourceMetadataUrl)
+				: undefined,
+			authServerMetadataUrl: oauth.authServerMetadataUrl ? new URL(oauth.authServerMetadataUrl) : undefined,
+		};
+	}
+
 	oauthSettings(): McpOAuthSettings {
 		const oauth = "url" in this.entry.config ? this.entry.config.oauth : undefined;
 		if (!oauth) return {};
@@ -257,7 +269,10 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			scope: oauth.scope,
 			clientName: oauth.clientName,
 			clientRegistration: oauth.clientRegistration,
-			authServerMetadataUrl: oauth.authServerMetadataUrl ? new URL(oauth.authServerMetadataUrl) : undefined,
+			approvedRegistrationEndpoint: oauth.approvedRegistrationEndpoint
+				? new URL(oauth.approvedRegistrationEndpoint)
+				: undefined,
+			...this.oauthMetadataSettings(),
 		};
 	}
 

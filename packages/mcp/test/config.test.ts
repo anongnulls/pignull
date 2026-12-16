@@ -71,6 +71,18 @@ describe("validateMcpServerConfig", () => {
 		const oauth = (settings: unknown) =>
 			errorOf(validateMcpServerConfig("s", { url: "https://a.example", oauth: settings }));
 		expect(oauth("x")).toBe('server "s": oauth must be an object');
+		expect(oauth({ approvedRegistrationEndpoint: "https://registry.example/register" })).toBe("");
+		for (const url of [
+			"http://registry.example",
+			"https://user@registry.example",
+			"https://registry.example/#fragment",
+		]) {
+			expect(oauth({ approvedRegistrationEndpoint: url })).toContain("oauth.approvedRegistrationEndpoint");
+		}
+		expect(oauth({ protectedResourceMetadataUrl: "https://resource.example/metadata" })).toBe("");
+		expect(oauth({ protectedResourceMetadataUrl: "http://resource.example/metadata" })).toContain(
+			"oauth.protectedResourceMetadataUrl",
+		);
 		expect(oauth({ clientId: 1 })).toBe('server "s": oauth.clientId must be a string');
 		expect(oauth({ clientSecret: 1 })).toBe('server "s": oauth.clientSecret must be a string');
 		expect(oauth({ callbackPort: 70000 })).toBe('server "s": oauth.callbackPort must be a port number');

@@ -3,9 +3,10 @@
  * Provider auth orchestration belongs to ModelRuntime and pi-ai Models.
  */
 
+import { randomUUID } from "node:crypto";
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { basename, dirname, join } from "path";
 import lockfile from "proper-lockfile";
 import { setTimeout as sleep } from "timers/promises";
 import { getAgentDir } from "../config.ts";
@@ -73,18 +74,46 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 	}
 
 	private ensureFileExists(): void {
-		if (!existsSync(this.authPath)) {
-			writeFileSync(this.authPath, "{}", AUTH_FILE_WRITE_OPTIONS);
+		if (existsSync(this.authPath)) return;
+		// Prepare the entire file before exposing it at the path used by the shared lock.
+		const initial = `${this.authPath}.${randomUUID()}.init`;
+		const fd = fs.openSync(initial, "wx", AUTH_FILE_WRITE_OPTIONS.mode);
+		try {
+			try {
+				writeFileSync(fd, "{}");
+				fs.fsyncSync(fd);
+			} finally {
+				fs.closeSync(fd);
+			}
+			try {
+				// Unlike rename, link cannot replace a store published by a competing initializer.
+				fs.linkSync(initial, this.authPath);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "EEXIST") return;
+				if (!code || !["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EXDEV", "EINVAL"].includes(code)) throw error;
+				// Filesystems without hard links still support atomic rename. Serialize initializers on
+				// the eventual store lock, resolving only the parent because the file does not exist yet.
+				const path = join(fs.realpathSync(dirname(this.authPath)), basename(this.authPath));
+				const release = this.acquireLockSyncWithRetry(path, false);
+				try {
+					if (!fs.lstatSync(path, { throwIfNoEntry: false })) fs.renameSync(initial, path);
+				} finally {
+					release();
+				}
+			}
+		} finally {
+			fs.rmSync(initial, { force: true });
 		}
 	}
 
-	private acquireLockSyncWithRetry(path: string): () => void {
+	private acquireLockSyncWithRetry(path: string, realpath = true): () => void {
 		const maxAttempts = 10;
 		const delayMs = 20;
 		for (let attempt = 1; ; attempt++) {
 			try {
 				// Lock the resolved file so symlinked aliases of auth.json share one lock (#11655).
-				return lockfile.lockSync(path);
+				return lockfile.lockSync(path, { realpath });
 			} catch (error) {
 				if (!getRetryableLockErrorCode(error) || attempt === maxAttempts) throw error;
 				const start = Date.now();

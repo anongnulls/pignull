@@ -21,14 +21,16 @@ describe("MCP manager status screen", () => {
 		setKeybindings(new KeybindingsManager());
 	});
 
-	test("updates the colors of an open status screen when the appearance changes", () => {
+	test.each(["mono-", ""])("updates an open %s status screen when the appearance changes", (prefix) => {
+		initTheme(`${prefix}dark`);
 		const view = new McpManagerView(tui, theme, new KeybindingsManager());
 		view.status("Sign in to issues", "Connecting…", vi.fn());
 		const dark = view.render(80).join("\n");
 		expect(dark).toContain(theme.fg("muted", "Connecting…"));
-		expect(dark).not.toContain("─");
+		if (prefix) expect(dark).not.toContain("─");
+		else expect(dark).toContain("─");
 		try {
-			initTheme("light");
+			initTheme(`${prefix}light`);
 			view.invalidate();
 			const light = view.render(80).join("\n");
 			expect(light).toContain(theme.fg("muted", "Connecting…"));
@@ -37,6 +39,14 @@ describe("MCP manager status screen", () => {
 		} finally {
 			initTheme("dark");
 		}
+	});
+
+	test("does not interpret controls from server status messages", () => {
+		const view = new McpManagerView(tui, theme, new KeybindingsManager());
+		view.status("server", "Waiting");
+		const expected = view.render(80);
+		view.status("server\x1b]52;c;ZHVtbXk=\x07", "\x1b[31mWaiting\x1b[0m");
+		expect(view.render(80)).toEqual(expected);
 	});
 
 	// #10565

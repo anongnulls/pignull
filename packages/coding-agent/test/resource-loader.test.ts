@@ -31,6 +31,14 @@ describe("DefaultResourceLoader", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	function trustedProjectLoader() {
+		return new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: true }),
+		});
+	}
+
 	describe("reload", () => {
 		it("should initialize with empty results before reload", () => {
 			const loader = new DefaultResourceLoader({ cwd, agentDir });
@@ -50,7 +58,7 @@ describe("DefaultResourceLoader", () => {
 			);
 			writeFileSync(join(extensionsDir, "project-extension.ts"), "export default function() {}");
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			expect(loader.getExtensions().extensions).toHaveLength(1);
@@ -316,7 +324,7 @@ Project skill`,
 			}
 			writeFileSync(projectThemePath, JSON.stringify(baseTheme, null, 2));
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			const prompt = loader.getPrompts().prompts.find((p) => p.name === "commit");
@@ -347,7 +355,7 @@ Project skill`,
 			symlinkSync(sharedExtDir, join(agentDir, "extensions"), "dir");
 			symlinkSync(sharedExtDir, join(cwd, ".pignull", "extensions"), "dir");
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			const extensionsResult = loader.getExtensions();
@@ -440,7 +448,7 @@ export default function(pi) {
 }`,
 			);
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			const extensionsResult = loader.getExtensions();
@@ -582,7 +590,7 @@ Content`,
 			mkdirSync(piDir, { recursive: true });
 			writeFileSync(join(piDir, "SYSTEM.md"), "You are a helpful assistant.");
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			expect(loader.getSystemPrompt()).toBe("You are a helpful assistant.");
@@ -639,7 +647,7 @@ Project skill content`,
 			mkdirSync(piDir, { recursive: true });
 			writeFileSync(join(piDir, "APPEND_SYSTEM.md"), "Additional instructions.");
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			expect(loader.getAppendSystemPrompt()).toContain("Additional instructions.");
@@ -653,7 +661,7 @@ Project skill content`,
 			mkdirSync(piDir, { recursive: true });
 			writeFileSync(systemPromptPath, "Project system prompt.");
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			expect(loader.getSystemPrompt()).toBe("Project system prompt.");
@@ -696,7 +704,7 @@ Project skill content`,
 			mkdirSync(piDir, { recursive: true });
 			writeFileSync(appendSystemPromptPath, "Project append prompt.");
 
-			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			const loader = trustedProjectLoader();
 			await loader.reload();
 
 			expect(loader.getAppendSystemPrompt()).toEqual(["Project append prompt."]);

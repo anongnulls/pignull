@@ -5,6 +5,7 @@ import {
 	Markdown,
 	type MarkdownTheme,
 	MouseRegion,
+	plainTerminalText,
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
@@ -254,11 +255,15 @@ export class AssistantMessageComponent extends Container {
 						? message.errorMessage
 						: "Operation aborted";
 				this.contentContainer.addChild(new Spacer(1));
-				this.contentContainer.addChild(new Text(theme.fg("error", abortMessage), this.outputPad, 0));
+				this.contentContainer.addChild(
+					new Text(theme.fg("error", plainTerminalText(abortMessage)), this.outputPad, 0),
+				);
 			} else if (message.stopReason === "error") {
 				const errorMsg = message.errorMessage || "Unknown error";
 				this.contentContainer.addChild(new Spacer(1));
-				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));
+				this.contentContainer.addChild(
+					new Text(theme.fg("error", `Error: ${plainTerminalText(errorMsg)}`), this.outputPad, 0),
+				);
 			}
 		}
 	}

@@ -5,6 +5,7 @@ import {
 	getCapabilities,
 	Image,
 	MouseRegion,
+	plainTerminalText,
 	Spacer,
 	Text,
 	type TUI,
@@ -406,7 +407,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	private formatToolExecution(): string {
-		let text = theme.fg("toolTitle", theme.bold(this.toolName));
+		let text = theme.fg("toolTitle", theme.bold(plainTerminalText(this.toolName)));
 		const content = JSON.stringify(this.args, null, 2);
 		if (content) {
 			text += `\n\n${content}`;

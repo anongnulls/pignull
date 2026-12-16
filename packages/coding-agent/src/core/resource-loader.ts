@@ -23,6 +23,7 @@ import type {
 	ExtensionRuntime,
 	InlineExtension,
 	LoadExtensionsResult,
+	ProjectTrustContext,
 } from "./extensions/types.ts";
 import { findGitPaths } from "./footer-data-provider.ts";
 import {
@@ -47,6 +48,7 @@ import {
 	type SourceInfo,
 } from "./source-info.ts";
 import { resetTimings } from "./timings.ts";
+import { hasTrustRequiringProjectResources } from "./trust-manager.ts";
 
 export interface ResourceExtensionPaths {
 	skillPaths?: Array<{ path: string; metadata: PathMetadata }>;
@@ -55,7 +57,11 @@ export interface ResourceExtensionPaths {
 }
 
 export interface ResourceLoaderReloadOptions {
-	resolveProjectTrust?: (input: { extensionsResult: LoadExtensionsResult }) => Promise<boolean>;
+	projectTrustContext?: ProjectTrustContext;
+	resolveProjectTrust?: (input: {
+		extensionsResult: LoadExtensionsResult;
+		projectTrustContext?: ProjectTrustContext;
+	}) => Promise<boolean>;
 }
 
 const HOST_PROVIDED_EXTENSION_PACKAGES = new Set([
@@ -181,6 +187,8 @@ function omitReplacedExtensions(
 }
 
 export interface ResourceLoader {
+	/** Report empty-workspace status without granting access to files that appear later. */
+	isImplicitlyTrusted?(): boolean;
 	getExtensions(): LoadExtensionsResult;
 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] };
 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] };
@@ -309,6 +317,11 @@ export interface DefaultResourceLoaderOptions {
 	cwd: string;
 	agentDir: string;
 	settingsManager?: SettingsManager;
+	/** Defer the decision until the first load with protected resources, including a later reload. */
+	projectTrust?: {
+		trustWhenEmpty: boolean;
+		resolve: NonNullable<ResourceLoaderReloadOptions["resolveProjectTrust"]>;
+	};
 	eventBus?: EventBus;
 	/** Where git and npm output goes when packages are installed or refreshed. Default `inherit`. */
 	packageCommandOutput?: PackageCommandOutput;
@@ -348,10 +361,15 @@ export interface DefaultResourceLoaderOptions {
 	appendSystemPromptOverride?: (base: string[]) => string[];
 }
 
+/** The loader has discarded project resources and can be rebound without project authority. */
+export class ProjectTrustReloadError extends Error {}
+
 export class DefaultResourceLoader implements ResourceLoader {
 	private cwd: string;
+	private readonly trustRoot: string;
 	private agentDir: string;
 	private settingsManager: SettingsManager;
+	private pendingTrust?: DefaultResourceLoaderOptions["projectTrust"];
 	private eventBus: EventBus;
 	private packageManager: DefaultPackageManager;
 	private additionalExtensionPaths: string[];
@@ -410,8 +428,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	constructor(options: DefaultResourceLoaderOptions) {
 		this.cwd = resolvePath(options.cwd);
+		this.trustRoot = canonicalizePath(this.cwd);
 		this.agentDir = resolvePath(options.agentDir);
 		this.settingsManager = options.settingsManager ?? SettingsManager.create(this.cwd, this.agentDir);
+		this.pendingTrust = options.projectTrust;
+		if (this.pendingTrust) this.settingsManager.setProjectTrusted(false);
 		this.eventBus = options.eventBus ?? createEventBus();
 		const factories = options.extensionFactories ?? [];
 		this.extensionFactories = factories.filter((input) => !isBuiltinExtension(input));
@@ -540,6 +561,44 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 	}
 
+	isImplicitlyTrusted(): boolean {
+		return (
+			this.pendingTrust?.trustWhenEmpty === true &&
+			pathsEqual(this.trustRoot, canonicalizePath(this.cwd)) &&
+			!hasTrustRequiringProjectResources(this.trustRoot)
+		);
+	}
+
+	private rejectProjectTrust(message: string, safeExtensions?: LoadExtensionsResult, cause?: unknown): never {
+		this.settingsManager.setProjectTrusted(false);
+		this.extensionsResult = safeExtensions ?? { extensions: [], errors: [], runtime: createExtensionRuntime() };
+		this.skills = [];
+		this.skillDiagnostics = [];
+		this.prompts = [];
+		this.promptDiagnostics = [];
+		this.themes = [];
+		this.themeDiagnostics = [];
+		this.agentsFiles = [];
+		this.systemPrompt = undefined;
+		this.systemPromptSourcePath = undefined;
+		this.appendSystemPrompt = [];
+		this.appendSystemPromptSourcePaths = [];
+		this.lastSkillPaths = [];
+		this.lastPromptPaths = [];
+		this.lastThemePaths = [];
+		this.extensionSkillSourceInfos.clear();
+		this.extensionPromptSourceInfos.clear();
+		this.extensionThemeSourceInfos.clear();
+		this.resourceMetadataByPath.clear();
+		throw new ProjectTrustReloadError(message, { cause });
+	}
+
+	private checkTrustRoot(): void {
+		if (!pathsEqual(this.trustRoot, canonicalizePath(this.cwd))) {
+			this.rejectProjectTrust("Project directory changed. Start a new session to review project trust.");
+		}
+	}
+
 	async loadProjectTrustExtensions(): Promise<LoadExtensionsResult> {
 		// Force untrusted project settings for the bootstrap pass. This keeps project-local
 		// extensions/packages out while still loading user/global and temporary CLI extensions.
@@ -549,6 +608,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	async reload(options?: ResourceLoaderReloadOptions): Promise<void> {
+		this.checkTrustRoot();
 		resetTimings("extensions");
 
 		if (this.loaded) {
@@ -556,14 +616,33 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 
 		let preTrustExtensions: LoadExtensionsResult | undefined;
-		if (options?.resolveProjectTrust) {
-			preTrustExtensions = await this.loadProjectTrustExtensions();
-			const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
+		const resolveTrust =
+			options?.resolveProjectTrust ??
+			(this.pendingTrust && hasTrustRequiringProjectResources(this.trustRoot)
+				? this.pendingTrust.resolve
+				: undefined);
+		if (resolveTrust) {
+			let projectTrusted: boolean;
+			try {
+				preTrustExtensions = await this.loadProjectTrustExtensions();
+				projectTrusted = await resolveTrust({
+					extensionsResult: preTrustExtensions,
+					projectTrustContext: options?.projectTrustContext,
+				});
+			} catch (error) {
+				this.checkTrustRoot();
+				// Only the freshly bootstrapped user/CLI extensions are safe to rebind.
+				const reason = error instanceof Error ? error.message : String(error);
+				this.rejectProjectTrust(`Project trust check failed: ${reason}`, preTrustExtensions, error);
+			}
+			this.checkTrustRoot();
+			this.pendingTrust = undefined;
 			this.settingsManager.setProjectTrusted(projectTrusted);
 		}
 
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
+		this.checkTrustRoot();
 		const resolvedPaths = await this.packageManager.resolve();
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,

@@ -35,7 +35,7 @@ An empty `.pignull` directory alone does not trigger a trust check. Granting tru
 
 Two kinds of input need separate attention.
 
-- Session selection can consult `sessionDir` before the project trust decision. Inspect project settings or choose a session directory explicitly with `--session-dir`.
+- Session selection runs before the project trust check. It consults the project’s `sessionDir` only with saved trust or `--approve`. The `--no-approve` flag overrides saved trust. Use `--session-dir` to choose a directory.
 - Context instructions such as `AGENTS.override.md`, `AGENTS.md` and `CLAUDE.md` can load independently of trust. Use `--no-context-files` to skip automatic context file loading.
 
 ### How the CLI chooses a trust decision
@@ -45,6 +45,8 @@ Two kinds of input need separate attention.
 1. User-level and command-line extensions can answer the `project_trust` event. The first yes or no response decides.
 2. The nearest saved decision for the working directory or a parent directory applies.
 3. The global `defaultProjectTrust` setting applies.
+
+An empty project grants no ongoing permission to load executable resources. When protected resources first appear on reload, the CLI checks trust before loading them.
 
 Use `/trust` to change saved decisions. The default trust store is `~/.pignull/agent/trust.json`, or `$PIGNULL_HOME/agent/trust.json` when you set the home override. Trusting a parent also affects descendants without a closer decision.
 

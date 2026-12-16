@@ -160,6 +160,38 @@ describe("MCP OAuth sign-in", () => {
 		}
 	}
 
+	it("does not present a cancelled sign-in after the verifier is stored", async () => {
+		const server = await startOAuthMcpServer();
+		const controller = new AbortController();
+		const store = new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()).forServer("test", server.url);
+		const load = store.load.bind(store);
+		let presented = false;
+		try {
+			store.load = async () => {
+				const state = await load();
+				if (state?.codeVerifier) controller.abort();
+				return state;
+			};
+			await expect(
+				signInMcpServer({
+					serverUrl: server.url,
+					store,
+					settings: {},
+					signal: controller.signal,
+					prompt: {
+						showAuthorizationUrl: () => {
+							presented = true;
+						},
+						promptForRedirectUrl: async () => undefined,
+					},
+				}),
+			).rejects.toBeInstanceOf(McpSignInCancelledError);
+			expect(presented).toBe(false);
+		} finally {
+			await server.close();
+		}
+	});
+
 	it("rejects an authorization response from another issuer", async () => {
 		await expect(signIn({ iss: "https://attacker.example" })).rejects.toBeInstanceOf(OAuthIssuerMismatchError);
 	});
