@@ -444,13 +444,32 @@ function refreshResult(current: McpOAuthState, options: OAuthFlowOptions): OAuth
 	throw new Error("OAuth refresh was superseded by sign-out or a change to the grant's metadata settings");
 }
 
+/** A failed refresh may retry only while it still owns the same grant and pending authorization. */
+function checkRetry(
+	expected: McpOAuthState,
+	current: McpOAuthState,
+	options: OAuthFlowOptions,
+): OAuthFlowResult | undefined {
+	if (expected.grantId !== current.grantId) return refreshResult(current, options);
+	if (expected.oauthState !== current.oauthState || expected.codeVerifier !== current.codeVerifier) {
+		if (options.refreshOnly) return "REDIRECT";
+		throw new Error("OAuth retry superseded by another sign-in");
+	}
+	return undefined;
+}
+
 async function runFlow(
 	provider: OAuthClientProvider,
 	options: OAuthFlowOptions,
-	use: FlowUse = {},
+	use: FlowUse,
+	retry?: McpOAuthState,
 ): Promise<OAuthFlowResult> {
 	const configured = options.authorizationServerMetadataUrl || options.protectedResourceMetadataUrl;
 	const snapshot = await readCredentials(provider, options.serverUrl);
+	if (retry) {
+		const result = checkRetry(retry, snapshot, options);
+		if (result) return result;
+	}
 	if (
 		!options.authorizationCode &&
 		options.authorizationState !== undefined &&
@@ -637,8 +656,7 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
 		if (rejectedClient || error.code === "invalid_grant") {
 			await provider.invalidateCredentials?.(rejectedClient ? "grant" : "tokens", expected);
 			const current = await readCredentials(provider, options.serverUrl);
-			if (current.grantId !== expected.grantId) return refreshResult(current, options);
-			return runFlow(provider, options);
+			return checkRetry(expected, current, options) ?? runFlow(provider, options, use, current);
 		}
 		throw error;
 	}

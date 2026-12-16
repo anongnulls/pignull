@@ -690,6 +690,60 @@ describe("MCP OAuth destination policy", () => {
 		},
 	);
 
+	it.each(["invalid_grant", "invalid_client"])(
+		"checks the post-invalidation snapshot before retrying %s",
+		async (error) => {
+			for (const change of ["sign-out", "new sign-in", "unchanged"]) {
+				const store = new MemoryOAuthStateStore();
+				const onRedirect = vi.fn();
+				const provider = new McpOAuthProvider({
+					serverUrl,
+					store,
+					clientMetadata,
+					clientId: client.client_id,
+					redirectUrl: clientMetadata.redirect_uris[0],
+					onRedirect,
+				});
+				const other = flow(undefined, store).provider;
+				const discovery = { authorizationServerUrl: issuer, authorizationServerMetadata: metadata };
+				await provider.saveDiscoveryState(discovery);
+				await provider.saveTokens(
+					{ access_token: "access", refresh_token: "refresh", token_type: "Bearer" },
+					discovery,
+				);
+				const read = provider.credentialSnapshot.bind(provider);
+				let intervened = false;
+				vi.spyOn(provider, "credentialSnapshot").mockImplementation(async () => {
+					const current = await read();
+					if (!current.tokens && !intervened) {
+						intervened = true;
+						if (change === "sign-out") await other.invalidateCredentials("all");
+						if (change === "new sign-in") await other.saveCodeVerifier("latest", discovery, await other.state());
+					}
+					return current;
+				});
+				const fetch = vi
+					.fn()
+					.mockResolvedValueOnce(Response.json({ error }, { status: 400 }))
+					.mockResolvedValueOnce(Response.json({ resource: serverUrl, authorization_servers: [issuer] }))
+					.mockResolvedValueOnce(Response.json(metadata));
+				const result = authorizeMcp(provider, { serverUrl, fetch });
+				if (change === "unchanged") {
+					await expect(result).resolves.toBe("REDIRECT");
+					expect(onRedirect).toHaveBeenCalledOnce();
+					expect(store.load()?.codeVerifier).toBeTruthy();
+				} else {
+					await expect(result).rejects.toThrow("superseded");
+					expect(fetch).toHaveBeenCalledOnce();
+					expect(onRedirect).not.toHaveBeenCalled();
+					if (change === "sign-out") expect(store.load()).toEqual({ serverUrl });
+					else expect(store.load()?.codeVerifier).toBe("latest");
+				}
+				expect(intervened).toBe(true);
+			}
+		},
+	);
+
 	it("does not restart sign-in after a sign-out during the two-part refresh", async () => {
 		const store = memoryStore();
 		const other = new McpOAuthProvider({
