@@ -9,7 +9,7 @@
  * Credentials live in `<agent-dir>/mcp-auth.json`, keyed by server name and URL.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs, { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
@@ -86,11 +86,22 @@ function fileBackend(path: string): Pick<AuthStorageBackend, "withLock"> {
 				const target = fs.realpathSync(path);
 				const recovery = `${target}.recovery`;
 				const pending = `${target}.pending`;
-				// Parsing the live store must succeed before removing leftovers from a previous interruption.
+				const checksum = `${recovery}.sha256`;
+				// A parseable replacement can still have lost accounts. Only the exact old or intended
+				// contents allow cleanup, even after a crash between promotion and verification.
+				if (fs.existsSync(recovery) && fs.readFileSync(recovery, "utf8") !== current) {
+					const digest = createHash("sha256").update(current).digest("hex");
+					if (!fs.existsSync(checksum) || fs.readFileSync(checksum, "utf8") !== digest) {
+						parseStates(current);
+						throw new Error("Cannot verify mcp-auth.json. Check the recovery copy before signing in again.");
+					}
+				}
 				const { result, next } = fn(current);
 				if (fs.existsSync(pending)) fs.unlinkSync(pending);
 				if (fs.existsSync(recovery)) fs.unlinkSync(recovery);
+				if (fs.existsSync(checksum)) fs.unlinkSync(checksum);
 				if (next !== undefined) {
+					writeVerified(checksum, createHash("sha256").update(next).digest("hex"));
 					writeVerified(recovery, current);
 					writeVerified(pending, next);
 					syncDirectory(target);
@@ -98,6 +109,7 @@ function fileBackend(path: string): Pick<AuthStorageBackend, "withLock"> {
 					syncDirectory(target);
 					if (fs.readFileSync(target, "utf8") !== next) throw new Error("Cannot verify replaced MCP credentials");
 					fs.unlinkSync(recovery);
+					fs.unlinkSync(checksum);
 				}
 				return { result };
 			});
@@ -122,33 +134,32 @@ function migrateAccess(state: McpOAuthState, url: string): McpOAuthState {
 type StoreKeys = ReturnType<typeof storeKeys>;
 
 // Older clients may spread unknown fields into their writes. Only an untouched, empty marker counts.
-function marker(state: StoredStates[string] | undefined, url: string): string | undefined {
-	if (state?.serverUrl !== url || Object.keys(state).length !== 2) return undefined;
-	return typeof state.versioned === "string" && state.versioned ? state.versioned : undefined;
+function isMarker(state: StoredStates[string] | undefined, url: string): boolean {
+	return state?.serverUrl === url && Object.keys(state).length === 2 && typeof state.versioned === "string";
 }
 
 function readState(states: StoredStates, { key, named, url }: StoreKeys): McpOAuthState | undefined {
-	const nameMarker = marker(states[named], url);
-	const urlMarker = marker(states[url], url);
-	if (nameMarker && nameMarker === urlMarker) return states[key];
-	// A rollback login replaces the legacy entry. Deleting it means sign-out.
-	const legacy = (!nameMarker && states[named]) || (!urlMarker && states[url]);
-	return legacy ? migrateAccess(legacy, url) : undefined;
+	if (isMarker(states[named], url)) return states[key];
+	// A previous named client can replace a grant or sign out without touching other names.
+	if (states[named]) return migrateAccess(states[named], url);
+	if (states[key] || isMarker(states[url], url)) return undefined;
+	return states[url] && migrateAccess(states[url], url);
 }
 
 function saveState(states: StoredStates, { key, named, url }: StoreKeys, state: McpOAuthState): void {
-	// URL-only clients cannot distinguish names. Rotate the shared marker when they change accounts.
-	const versioned = marker(states[url], url) ?? randomUUID();
-	states[url] = { serverUrl: url, versioned };
-	states[named] = { serverUrl: url, versioned };
+	// Claim a URL-only legacy account only when the name has no account of its own.
+	if (!states[named] && !states[key]) delete states[url];
+	states[named] = { serverUrl: url, versioned: key };
 	states[key] = state;
 }
 
 function removeState(states: StoredStates, { key, named, url }: StoreKeys): void {
+	if (!states[named] && !states[key]) delete states[url];
 	delete states[key];
 	delete states[named];
-	if (!marker(states[url], url) || !Object.keys(states).some((k) => k.startsWith("v2|") && k.endsWith(`|${url}`))) {
-		delete states[url];
+	if (states[url] && !isMarker(states[url], url)) {
+		// Do not let a signed-out name silently pick up a separate URL-only account.
+		states[named] = { serverUrl: url, versioned: key };
 	}
 }
 

@@ -3,8 +3,9 @@
  * Provider auth orchestration belongs to ModelRuntime and pi-ai Models.
  */
 
+import { randomUUID } from "node:crypto";
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
 import { setTimeout as sleep } from "timers/promises";
@@ -74,11 +75,24 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 
 	private ensureFileExists(): void {
 		if (existsSync(this.authPath)) return;
+		// Prepare the entire file before exposing it at the path used by the shared lock.
+		const initial = `${this.authPath}.${randomUUID()}.init`;
+		const fd = fs.openSync(initial, "wx", AUTH_FILE_WRITE_OPTIONS.mode);
 		try {
-			writeFileSync(this.authPath, "{}", { ...AUTH_FILE_WRITE_OPTIONS, flag: "wx" });
-		} catch (error) {
-			// A second initializer must never truncate a store written by the first one.
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			try {
+				writeFileSync(fd, "{}");
+				fs.fsyncSync(fd);
+			} finally {
+				fs.closeSync(fd);
+			}
+			try {
+				// Unlike rename, link cannot replace a store published by a competing initializer.
+				fs.linkSync(initial, this.authPath);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+		} finally {
+			fs.unlinkSync(initial);
 		}
 	}
 

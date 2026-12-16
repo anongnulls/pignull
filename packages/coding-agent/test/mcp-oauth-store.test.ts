@@ -30,6 +30,30 @@ describe("MCP OAuth credential store", () => {
 		expect(store.tokens("personal", SERVER_URL)?.access_token).toBe("personal-token");
 	});
 
+	it.each(["load", "logout"])(
+		"keeps a named grant when the previous client tries to %s an absent alias",
+		async (action) => {
+			const backend = new InMemoryAuthStorageBackend();
+			const credentials = new McpOAuthCredentialStore(backend);
+			const work = credentials.forServer("work", SERVER_URL);
+			await work.save(state("first"));
+			const alias = `mcp__personal|${SERVER_URL}`;
+			backend.withLock((current) => {
+				const states = JSON.parse(current!);
+				// The previous client moves the URL fallback to an absent name on load, or deletes it on logout.
+				if (!states[alias] && states[SERVER_URL]) {
+					if (action === "load") states[alias] = states[SERVER_URL];
+					delete states[SERVER_URL];
+				}
+				return { result: undefined, next: JSON.stringify(states) };
+			});
+			expect(credentials.tokens("work", SERVER_URL)).toEqual(state("first").tokens);
+			expect(await work.load()).toEqual(state("first"));
+			expect(await credentials.forServer("personal", SERVER_URL).load()).toBeUndefined();
+			expect(await work.load()).toEqual(state("first"));
+		},
+	);
+
 	it("moves credentials stored by SERVER_URL to the first server that loads them", async () => {
 		const backend = new InMemoryAuthStorageBackend();
 		backend.withLock(() => ({ result: undefined, next: JSON.stringify({ [SERVER_URL]: state("legacy-token") }) }));
@@ -72,8 +96,10 @@ describe("MCP OAuth credential store", () => {
 		// Old binaries spread the existing record into their updates, preserving unknown fields.
 		backend.withLock((current) => {
 			const states = JSON.parse(current!);
-			expect(states[key]).toEqual({ serverUrl: SERVER_URL, versioned: expect.any(String) });
-			states[key] = { ...states[key], ...old };
+			expect(states[SERVER_URL]).toBeUndefined();
+			const named = `mcp__work|${SERVER_URL}`;
+			expect(states[named]).toEqual({ serverUrl: SERVER_URL, versioned: expect.any(String) });
+			states[named] = { ...states[named], ...old };
 			return { result: undefined, next: JSON.stringify(states) };
 		});
 		expect(credentials.tokens("work", SERVER_URL)).toEqual(state("old").tokens);
@@ -83,7 +109,8 @@ describe("MCP OAuth credential store", () => {
 		expect(storedKeys(backend)).toEqual([]);
 	});
 
-	it.each([SERVER_URL, `mcp__work|${SERVER_URL}`])("honors a sign-out by a legacy client using %s", async (key) => {
+	it("honors sign-out by a previous named client", async () => {
+		const key = `mcp__work|${SERVER_URL}`;
 		const backend = new InMemoryAuthStorageBackend();
 		const credentials = new McpOAuthCredentialStore(backend);
 		const store = credentials.forServer("work", SERVER_URL);
@@ -98,26 +125,29 @@ describe("MCP OAuth credential store", () => {
 		expect(storedKeys(backend)).toEqual([]);
 	});
 
-	it("preserves other named grants but invalidates all names after a URL-only account change", async () => {
+	it("preserves named grants across independent named and URL-only account changes", async () => {
 		const backend = new InMemoryAuthStorageBackend();
 		const credentials = new McpOAuthCredentialStore(backend);
 		const work = credentials.forServer("work", SERVER_URL);
 		const personal = credentials.forServer("personal", SERVER_URL);
 		await work.save(state("first"));
 		await personal.save(state("second"));
-		const replace = (key: string) =>
+		const replace = (key: string, value: string) =>
 			backend.withLock((current) => ({
 				result: undefined,
-				next: JSON.stringify({ ...JSON.parse(current!), [key]: state("third") }),
+				next: JSON.stringify({ ...JSON.parse(current!), [key]: state(value) }),
 			}));
-		replace(`mcp__work|${SERVER_URL}`);
+		replace(`mcp__work|${SERVER_URL}`, "third");
 		expect(await work.load()).toEqual(state("third"));
 		expect(await personal.load()).toEqual(state("second"));
-		replace(SERVER_URL);
+		replace(SERVER_URL, "fourth");
 		expect(await work.load()).toEqual(state("third"));
-		expect(credentials.tokens("personal", SERVER_URL)).toBeUndefined();
-		expect(await personal.load()).toBeUndefined();
-		expect(await work.load()).toEqual(state("third"));
+		expect(credentials.tokens("personal", SERVER_URL)).toEqual(state("second").tokens);
+		expect(await personal.load()).toEqual(state("second"));
+		expect(credentials.remove("work", SERVER_URL)).toBe(true);
+		expect(await work.load()).toBeUndefined();
+		expect(await credentials.forServer("other", SERVER_URL).load()).toEqual(state("fourth"));
+		expect(await personal.load()).toEqual(state("second"));
 	});
 
 	it("updates the authoritative state under the lock and skips writes for unchanged state", async () => {
@@ -138,6 +168,32 @@ describe("MCP OAuth credential store", () => {
 		expect(backend.withLock((current) => ({ result: current }))).toBe(before);
 		await store.update!((current) => ({ ...current!, grantId: "replacement" }));
 		expect(await store.load()).toEqual({ ...state("second"), grantId: "replacement" });
+	});
+
+	it("publishes a complete initial file without overwriting a concurrent initializer", async () => {
+		const home = mkdtempSync(join(tmpdir(), "mcp-init-"));
+		const path = join(home, "agent", "mcp-auth.json");
+		try {
+			vi.stubEnv("PIGNULL_HOME", home);
+			const link = fs.linkSync;
+			const publish = vi.spyOn(fs, "linkSync").mockImplementationOnce((source, target) => {
+				expect(readFileSync(source, "utf8")).toBe("{}");
+				expect(fs.existsSync(path)).toBe(false);
+				const winner = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
+				winner.save(state("winner"));
+				link(source, target);
+			});
+			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
+			expect(await store.load()).toEqual(state("winner"));
+			expect(publish).toHaveBeenCalled();
+			expect(readdirSync(join(home, "agent"))).toEqual(["mcp-auth.json"]);
+			writeFileSync(path, "");
+			await expect(async () => store.load()).rejects.toThrow("Cannot read mcp-auth.json");
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 
 	it("keeps a verified recovery copy across replacement and preserves unrelated accounts", async () => {
@@ -169,9 +225,37 @@ describe("MCP OAuth credential store", () => {
 			damaged.mockRestore();
 			await expect(async () => store.load()).rejects.toThrow("Cannot read mcp-auth.json");
 			expect(readFileSync(`${path}.recovery`, "utf8")).toBe(original);
+			writeFileSync(path, "{}");
+			const reopened = new McpOAuthCredentialStore();
+			expect(() => reopened.tokens("work", SERVER_URL)).toThrow("Cannot verify");
+			await expect(async () => store.save(state("replacement"))).rejects.toThrow("Cannot verify");
+			expect(readFileSync(`${path}.recovery`, "utf8")).toBe(original);
 			fs.renameSync(`${path}.recovery`, path);
 			expect(await store.load()).toEqual(state("first"));
 			expect(JSON.parse(readFileSync(path, "utf8")).other).toEqual(state("unrelated"));
+			expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("recognizes the intended replacement if interrupted before verification", async () => {
+		const home = mkdtempSync(join(tmpdir(), "mcp-verify-"));
+		const dir = join(home, "agent");
+		try {
+			vi.stubEnv("PIGNULL_HOME", home);
+			const store = new McpOAuthCredentialStore().forServer("work", SERVER_URL);
+			const replace = fs.renameSync;
+			const interrupted = vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+				replace(from, to);
+				throw new Error("interrupted verification");
+			});
+			await expect(async () => store.save(state("accepted"))).rejects.toThrow("interrupted verification");
+			interrupted.mockRestore();
+			expect(readdirSync(dir)).toContain("mcp-auth.json.recovery");
+			expect(await new McpOAuthCredentialStore().forServer("work", SERVER_URL).load()).toEqual(state("accepted"));
 			expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
 		} finally {
 			vi.restoreAllMocks();

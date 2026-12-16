@@ -376,7 +376,10 @@ interface FlowUse {
 	storedClientId?: string;
 }
 
-function matchesSettings(discovery: OAuthDiscoveryState, options: OAuthFlowOptions): boolean {
+export function matchesSettings(
+	discovery: OAuthDiscoveryState,
+	options: Pick<OAuthFlowOptions, "authorizationServerMetadataUrl" | "protectedResourceMetadataUrl">,
+): boolean {
 	return (
 		discovery.authorizationServerMetadataUrl === options.authorizationServerMetadataUrl?.href &&
 		discovery.protectedResourceMetadataUrl === options.protectedResourceMetadataUrl?.href
@@ -403,11 +406,20 @@ async function newDiscovery(options: OAuthFlowOptions): Promise<OAuthDiscoverySt
 const BINDING_REQUIRED =
 	"OAuth provider must persist grant bindings. Use McpOAuthProvider or implement credentialSnapshot and atomic verifier and token saves.";
 
-async function readCredentials(provider: OAuthClientProvider, serverUrl: string | URL): Promise<McpOAuthState> {
+async function readCredentials(provider: OAuthClientProvider, serverUrl?: string | URL): Promise<McpOAuthState> {
 	if (typeof provider.credentialSnapshot !== "function") throw new Error(BINDING_REQUIRED);
 	const snapshot = await provider.credentialSnapshot();
-	if (!snapshot || snapshot.serverUrl !== new URL(serverUrl).href) throw new Error(BINDING_REQUIRED);
+	if (!snapshot?.serverUrl || (serverUrl !== undefined && snapshot.serverUrl !== new URL(serverUrl).href))
+		throw new Error(BINDING_REQUIRED);
 	return snapshot;
+}
+
+/** A concurrent sign-in can replace the grant under different operator-selected metadata. */
+function refreshResult(current: McpOAuthState, options: OAuthFlowOptions): OAuthFlowResult {
+	if (current.tokens?.access_token && current.tokenDiscovery && matchesSettings(current.tokenDiscovery, options))
+		return "AUTHORIZED";
+	if (options.refreshOnly) return "REDIRECT";
+	throw new Error("OAuth refresh was superseded by sign-out or a change to the grant's metadata settings");
 }
 
 async function runFlow(
@@ -532,12 +544,16 @@ async function runFlow(
 				error instanceof OAuthDestinationError
 			)
 				throw error;
+			// A temporary failure may normally start a browser step. A concurrent sign-out must win.
+			const current = await readCredentials(provider, options.serverUrl);
+			if (!current.tokens) return refreshResult(current, options);
 			if (error instanceof OAuthError && error.code !== "server_error") throw error;
+			if (current.grantId !== snapshot.grantId) return refreshResult(current, options);
 		}
 		if (refreshed) {
 			// A refresh without `scope` keeps the scope of the grant (RFC 6749 §6).
 			await provider.saveTokens(withScope(refreshed, existing.scope), discovered, undefined, snapshot);
-			return (await provider.tokens()) ? "AUTHORIZED" : "REDIRECT";
+			return refreshResult(await readCredentials(provider, options.serverUrl), options);
 		}
 	}
 	if (options.refreshOnly) return "REDIRECT";
@@ -593,7 +609,7 @@ export async function authorizeMcp(provider: OAuthClientProvider, options: OAuth
 		if (rejectedClient || error.code === "invalid_grant") {
 			await provider.invalidateCredentials?.(rejectedClient ? "grant" : "tokens", expected);
 			const current = await readCredentials(provider, options.serverUrl);
-			if (current.tokens && current.grantId !== expected.grantId) return "AUTHORIZED";
+			if (current.tokens && current.grantId !== expected.grantId) return refreshResult(current, options);
 			return runFlow(provider, options);
 		}
 		throw error;
@@ -615,14 +631,14 @@ export function adaptOAuthProvider(
 ): AuthProvider {
 	let inFlight: Promise<void> | undefined;
 	return {
-		token: async () => (await provider.tokens())?.access_token,
+		token: async () => {
+			const snapshot = await readCredentials(provider);
+			if (snapshot.tokenDiscovery && !matchesSettings(snapshot.tokenDiscovery, options)) return undefined;
+			return snapshot.tokens?.access_token;
+		},
 		onUnauthorized: async (context: UnauthorizedContext) => {
 			const challenge = parseWwwAuthenticate(context.response.headers.get("www-authenticate"));
 			const insufficientScope = challenge.error === "insufficient_scope";
-			if (!insufficientScope && !inFlight && context.token !== undefined) {
-				const current = (await provider.tokens())?.access_token;
-				if (current !== undefined && current !== context.token) return;
-			}
 			inFlight ??= readCredentials(provider, context.serverUrl)
 				.then((snapshot) => {
 					const policy = {
@@ -633,6 +649,9 @@ export function adaptOAuthProvider(
 					};
 					if (snapshot.tokenDiscovery && !matchesSettings(snapshot.tokenDiscovery, policy))
 						throw new Error("Pass the same metadata URLs to adaptOAuthProvider and authorizeMcp");
+					const current = snapshot.tokens?.access_token;
+					if (!insufficientScope && context.token !== undefined && current && current !== context.token)
+						return "AUTHORIZED";
 					return authorizeMcp(provider, {
 						...policy,
 						resourceMetadataUrl: challenge.resourceMetadataUrl,

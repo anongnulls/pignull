@@ -15,7 +15,7 @@ import {
 } from "./client-settings.ts";
 import { parseWwwAuthenticate } from "./discovery.ts";
 import { McpOAuthAuthorizationRequiredError } from "./errors.ts";
-import { authorizeMcp, type OAuthFlowResult } from "./flow.ts";
+import { authorizeMcp, matchesSettings, type OAuthFlowResult } from "./flow.ts";
 import type { McpOAuthState } from "./provider.ts";
 import type { OAuthChallenge } from "./types.ts";
 
@@ -55,15 +55,24 @@ export function createMcpAuthProvider(
 ): McpAuthProvider {
 	const { store, redirectUrl } = options;
 	let refreshing: Promise<void> | undefined;
+	// Resolve settings only when refreshing. Keep just the metadata policy for subsequent token reads.
+	let policy: ReturnType<typeof metadataPolicy> | undefined;
+	const usableToken = (state: McpOAuthState | undefined) => {
+		if (policy && (!state?.tokenDiscovery || !matchesSettings(state.tokenDiscovery, policy))) return undefined;
+		return state?.tokens?.access_token;
+	};
 
 	/** Replace `staleToken`, the access token that expired or was rejected. */
 	const refresh = (staleToken: string | undefined, fetch: McpFetch = globalThis.fetch, challenge?: OAuthChallenge) => {
 		refreshing ??= store
 			.withRefreshLock(async () => {
 				const state = await store.load();
-				if (state?.tokens?.access_token !== staleToken) return;
-				if (!state?.tokens?.refresh_token) throw new McpOAuthAuthorizationRequiredError();
+				if (!state?.tokens || (state.tokens.access_token === staleToken && !state.tokens.refresh_token))
+					throw new McpOAuthAuthorizationRequiredError();
 				const client = { ...options, settings: options.settings() };
+				policy = metadataPolicy(client.settings);
+				if (!usableToken(state)) throw new McpOAuthAuthorizationRequiredError();
+				if (state.tokens.access_token !== staleToken) return;
 				const result = await refreshStoredTokens(client, state, { fetch, challenge, redirectUrl });
 				if (result === "REDIRECT") throw new McpOAuthAuthorizationRequiredError();
 			})
@@ -77,12 +86,12 @@ export function createMcpAuthProvider(
 		token: async () => {
 			await refreshing?.catch(() => undefined);
 			const state = await store.load();
-			const token = state?.tokens?.access_token;
+			const token = usableToken(state);
 			const expired = state?.tokensExpireAt !== undefined && state.tokensExpireAt - REFRESH_SKEW_MS <= Date.now();
-			if (!expired || !state?.tokens?.refresh_token) return token;
+			if (!token || !expired || !state?.tokens?.refresh_token) return token;
 			// Failures fall through: the request goes out with the old token and a 401 decides what happens.
 			await refresh(token).catch(() => undefined);
-			return (await store.load())?.tokens?.access_token;
+			return usableToken(await store.load());
 		},
 		onUnauthorized: async (context) => {
 			const challenge = parseWwwAuthenticate(context.response.headers.get("www-authenticate"));
@@ -94,6 +103,13 @@ export function createMcpAuthProvider(
 		settled: async () => {
 			await refreshing?.catch(() => undefined);
 		},
+	};
+}
+
+function metadataPolicy(settings: McpOAuthSettings) {
+	return {
+		protectedResourceMetadataUrl: settings.protectedResourceMetadataUrl,
+		authorizationServerMetadataUrl: settings.authServerMetadataUrl,
 	};
 }
 
@@ -122,8 +138,7 @@ export async function refreshStoredTokens(
 	return authorizeMcp(createOAuthClientProvider(client, redirectUrl), {
 		serverUrl: client.serverUrl,
 		resourceMetadataUrl: options.challenge?.resourceMetadataUrl,
-		protectedResourceMetadataUrl: client.settings.protectedResourceMetadataUrl,
-		authorizationServerMetadataUrl: client.settings.authServerMetadataUrl,
+		...metadataPolicy(client.settings),
 		fetch: options.fetch,
 		refreshOnly: true,
 	});
