@@ -105,7 +105,7 @@ The SDK includes these adapters. A catalog entry describes a model and its capab
 Follow the [workspace prerequisites](../../README.md) and build from source. Run these commands in a shell with Node.js, npm and `just` available.
 
 ```bash
-git clone https://github.com/tenignull/pignull
+git clone https://github.com/heuraxiom/pignull
 cd pignull
 just install
 just check

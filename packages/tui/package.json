@@ -43,7 +43,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/tenignull/pignull.git",
+		"url": "git+https://github.com/heuraxiom/pignull.git",
 		"directory": "packages/tui"
 	},
 	"engines": {

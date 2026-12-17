@@ -31,7 +31,7 @@
 Clone the repository and run the locked install, build, and check recipes from the repository root:
 
 ```sh
-git clone https://github.com/tenignull/pignull.git
+git clone https://github.com/heuraxiom/pignull.git
 cd pignull
 just install
 just check

@@ -7,7 +7,7 @@ You need a source checkout, a working directory and access to a model. You can c
 On macOS or Linux, start with Git, Bash, a [patched Node.js release](../../../docs/INSTALL.md#all-platforms), npm, just and a C compiler. See the [repository guide](../../../README.md) for build prerequisites and checks. For other platforms see [Windows](windows.md) and [Termux](termux.md).
 
 ```bash
-git clone https://github.com/tenignull/pignull
+git clone https://github.com/heuraxiom/pignull
 cd pignull
 PIGNULL_BIN_DIR="$HOME/.pignull/bin" just install
 export PATH="$HOME/.pignull/bin:$PATH"

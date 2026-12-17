@@ -5,7 +5,7 @@
 Requires Git, Bash, `just` 1.59.0, a [patched Node.js release](docs/INSTALL.md#all-platforms) (CI uses 22.24.0), `npm`, and a C compiler (`clang` / Xcode CLT + `sandbox-exec` on macOS; `gcc`, `iproute2`, `util-linux`, `strace`, `pkg-config`, `libxcb1-dev`, plus `xvfb` and `xclip` for native helper tests on Debian/Ubuntu).
 
 ```sh
-git clone https://github.com/tenignull/pignull.git
+git clone https://github.com/heuraxiom/pignull.git
 cd pignull
 just install
 just check

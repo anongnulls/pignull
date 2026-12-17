@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability or unexpected network activity
 
-Report security vulnerabilities, credential exposures, or unexpected outbound network behavior privately via GitHub's Private Vulnerability Reporting on the [repository security page](https://github.com/tenignull/pignull/security).
+Report security vulnerabilities, credential exposures, or unexpected outbound network behavior privately via GitHub's Private Vulnerability Reporting on the [repository security page](https://github.com/heuraxiom/pignull/security).
 
 **Text-only reporting policy:** Submit plain text only. Reports containing external links, uploaded images/screenshots, or binary attachments will not be opened or processed.
 
@@ -15,7 +15,7 @@ Do not include personal paths, real repositories, API keys, OAuth tokens, raw se
 
 ## Source integrity verification
 
-`pignull` is distributed **100% source-only** from `https://github.com/tenignull/pignull` with zero prebuilt binaries and no official npm, PyPI, crates.io, or Homebrew packages. Verify Git commits and release/baseline tags locally using `git verify-commit` and `git verify-tag` against the maintainer SSH signing key fingerprint:
+`pignull` is distributed **100% source-only** from `https://github.com/heuraxiom/pignull` with zero prebuilt binaries and no official npm, PyPI, crates.io, or Homebrew packages. Verify Git commits and release/baseline tags locally using `git verify-commit` and `git verify-tag` against the maintainer SSH signing key fingerprint:
 
 `SHA256:yJPC2aYXhYq53vJzoT/TAvcXEIQxAEfV1hEb5jPm0Fs`
 
