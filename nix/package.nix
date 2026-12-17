@@ -154,7 +154,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = packageJson.description;
-    homepage = "https://github.com/tenignull/pignull";
+    homepage = "https://github.com/heuraxiom/pignull";
     license = lib.licenses.mit;
     mainProgram = "pignull";
     platforms = [

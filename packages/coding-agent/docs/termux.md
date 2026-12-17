@@ -18,7 +18,7 @@ Check that Node.js reports `android` and a [supported patch level](../../../docs
 Follow the [source build instructions](../../../README.md). For example, from a directory where you want to keep the checkout, run the following commands.
 
 ```bash
-git clone https://github.com/tenignull/pignull
+git clone https://github.com/heuraxiom/pignull
 cd pignull
 PIGNULL_BIN_DIR="$HOME/.pignull/bin" just install
 export PATH="$HOME/.pignull/bin:$PATH"

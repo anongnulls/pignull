@@ -4,7 +4,7 @@ Copyright (c) 2026 pignull contributors
 
 pignull is an independent, MIT-licensed, source-only fork of earendil-works/pi
 (https://github.com/earendil-works/pi), maintained at
-https://github.com/tenignull/pignull.
+https://github.com/heuraxiom/pignull.
 
 Non-Affiliation Notice
 ----------------------
@@ -17,7 +17,7 @@ attribution and interoperability.
 Source-Only Distribution
 ------------------------
 pignull is distributed strictly as source code from
-https://github.com/tenignull/pignull. There are no official prebuilt binaries,
+https://github.com/heuraxiom/pignull. There are no official prebuilt binaries,
 installers, or packages on npm, PyPI, crates.io, or Homebrew.
 
 Third-Party Provider & OAuth Credential Notice

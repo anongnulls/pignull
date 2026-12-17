@@ -2,7 +2,7 @@
 
 > **Independent Fork & Non-Affiliation:** `pignull` is an independent MIT-licensed fork of [earendil-works/pi](https://github.com/earendil-works/pi). It is **not** affiliated with, endorsed by, or sponsored by **Earendil Inc.** or any third-party AI provider. See [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 >
-> **100% Source-Only / Zero Prebuilt Binaries / No Official npm, PyPI, crates.io, or Homebrew Packages:** The only canonical source is `https://github.com/tenignull/pignull`. Never install prebuilt binaries or third-party registry packages claiming to be `pignull`. Verify signed Git commits and tags locally with `git verify-commit` / `git verify-tag` against SSH signing key fingerprint `SHA256:yJPC2aYXhYq53vJzoT/TAvcXEIQxAEfV1hEb5jPm0Fs` (do not rely on GitHub's unsigned `/archive/*.tar.gz` downloads).
+> **100% Source-Only / Zero Prebuilt Binaries / No Official npm, PyPI, crates.io, or Homebrew Packages:** The only canonical source is `https://github.com/heuraxiom/pignull`. Never install prebuilt binaries or third-party registry packages claiming to be `pignull`. Verify signed Git commits and tags locally with `git verify-commit` / `git verify-tag` against SSH signing key fingerprint `SHA256:yJPC2aYXhYq53vJzoT/TAvcXEIQxAEfV1hEb5jPm0Fs` (do not rely on GitHub's unsigned `/archive/*.tar.gz` downloads).
 
 Before building, [verify the baseline tag and current commit](SECURITY.md#verify-a-fresh-clone).
 
@@ -16,7 +16,7 @@ Requirements:
 - Linux: GCC, `iproute2`, `util-linux`, `strace`, and unprivileged user/network namespaces for runtime tests; on Debian/Ubuntu, also `pkg-config` and `libxcb1-dev` for the native clipboard helper (plus `xvfb` and `xclip` for native clipboard tests).
 
 ```sh
-git clone https://github.com/tenignull/pignull.git
+git clone https://github.com/heuraxiom/pignull.git
 cd pignull
 just install
 just check
